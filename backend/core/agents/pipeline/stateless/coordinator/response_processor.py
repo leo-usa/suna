@@ -235,7 +235,7 @@ class ResponseProcessor:
                 tool_call_sent_lengths = {}
 
         if finish_processed:
-            response_data = self._extract_usage_data(final_llm_response, llm_response_id)
+            response_data = await self._extract_usage_data(final_llm_response, llm_response_id)
             self._state.add_llm_response_end(llm_response_id, thread_run_id, response_data)
             yield self._message_builder.build_llm_response_end()
         
@@ -352,7 +352,7 @@ class ResponseProcessor:
             return ''.join(str(item) for item in content)
         return content
     
-    def _extract_usage_data(self, final_llm_response, llm_response_id: str) -> Dict[str, Any]:
+    async def _extract_usage_data(self, final_llm_response, llm_response_id: str) -> Dict[str, Any]:
         response_data = {"llm_response_id": llm_response_id}
         
         if final_llm_response and hasattr(final_llm_response, 'usage') and final_llm_response.usage:
@@ -363,29 +363,41 @@ class ResponseProcessor:
                 "total_tokens": getattr(usage, 'total_tokens', 0),
             }
             
-            if hasattr(usage, 'cache_read_input_tokens'):
-                response_data["usage"]["cache_read_input_tokens"] = getattr(usage, 'cache_read_input_tokens', 0)
-            if hasattr(usage, 'cache_creation_input_tokens'):
-                response_data["usage"]["cache_creation_input_tokens"] = getattr(usage, 'cache_creation_input_tokens', 0)
-            if hasattr(usage, 'prompt_tokens_details'):
-                details = usage.prompt_tokens_details
-                cached_tokens = 0
-                if isinstance(details, dict):
-                    cached_tokens = int(details.get('cached_tokens') or 0)
-                else:
-                    cached_tokens = int(getattr(details, 'cached_tokens', 0) or 0)
-                response_data["usage"]["prompt_tokens_details"] = {
-                    "cached_tokens": cached_tokens,
-                }
+            details = getattr(usage, 'prompt_tokens_details', None)
+            details_missing = details is None
 
-            from core.billing.credits.calculator import cached_tokens_from_usage
-            cached_tokens = int((response_data["usage"].get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
-            if cached_tokens <= 0:
-                cached_tokens = cached_tokens_from_usage(usage)
+            from core.billing.credits.calculator import (
+                cached_tokens_from_usage,
+                cache_write_tokens_from_usage,
+            )
+            cached_tokens = cached_tokens_from_usage(usage)
+            cache_write_tokens = cache_write_tokens_from_usage(usage)
+
             if cached_tokens > 0:
-                response_data["usage"].setdefault("prompt_tokens_details", {})
-                response_data["usage"]["prompt_tokens_details"]["cached_tokens"] = cached_tokens
                 response_data["usage"]["cache_read_input_tokens"] = cached_tokens
+            elif hasattr(usage, 'cache_read_input_tokens'):
+                response_data["usage"]["cache_read_input_tokens"] = getattr(
+                    usage, 'cache_read_input_tokens', 0
+                ) or 0
+
+            if cache_write_tokens > 0:
+                response_data["usage"]["cache_creation_input_tokens"] = cache_write_tokens
+            elif hasattr(usage, 'cache_creation_input_tokens'):
+                response_data["usage"]["cache_creation_input_tokens"] = getattr(
+                    usage, 'cache_creation_input_tokens', 0
+                ) or 0
+
+            response_data["usage"]["prompt_tokens_details"] = {
+                "cached_tokens": cached_tokens,
+                "cache_write_tokens": cache_write_tokens,
+            }
+
+            provider_generation_id = getattr(final_llm_response, 'id', None)
+            if details_missing and cached_tokens <= 0 and cache_write_tokens <= 0:
+                await self._backfill_cache_usage_from_openrouter(
+                    response_data["usage"],
+                    provider_generation_id,
+                )
             
             if hasattr(final_llm_response, 'model'):
                 response_data["model"] = final_llm_response.model
@@ -395,6 +407,40 @@ class ResponseProcessor:
             logger.warning(f"⚠️ [ResponseProcessor] No usage data available from LLM response")
         
         return response_data
+
+    async def _backfill_cache_usage_from_openrouter(
+        self,
+        usage_dict: Dict[str, Any],
+        provider_generation_id: Optional[str],
+    ) -> None:
+        from core.services.openrouter import (
+            cache_tokens_from_generation,
+            fetch_generation,
+            is_openrouter_generation_id,
+        )
+
+        if not is_openrouter_generation_id(provider_generation_id):
+            return
+
+        generation = await fetch_generation(provider_generation_id)
+        tokens = cache_tokens_from_generation(generation)
+        cached_tokens = tokens["cached_tokens"]
+        cache_write_tokens = tokens["cache_write_tokens"]
+        if cached_tokens <= 0 and cache_write_tokens <= 0:
+            return
+
+        details = usage_dict.setdefault("prompt_tokens_details", {})
+        if cached_tokens > 0:
+            details["cached_tokens"] = cached_tokens
+            usage_dict["cache_read_input_tokens"] = cached_tokens
+        if cache_write_tokens > 0:
+            details["cache_write_tokens"] = cache_write_tokens
+            usage_dict["cache_creation_input_tokens"] = cache_write_tokens
+
+        logger.info(
+            f"[ResponseProcessor] Backfilled OpenRouter cache usage from {provider_generation_id}: "
+            f"cached={cached_tokens} write={cache_write_tokens}"
+        )
 
     def _process_tool_call_deltas(self, tool_calls, tool_call_buffer):
         for tc_delta in tool_calls:

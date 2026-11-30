@@ -121,7 +121,8 @@ class ExecutionOrchestrator:
             tool_choice=tool_choice,
             native_tool_calling=config.native_tool_calling,
             xml_tool_calling=config.xml_tool_calling,
-            stream=stream
+            stream=stream,
+            session_id=thread_id,
         )
         
         if isinstance(llm_response, dict) and llm_response.get("status") == "error":

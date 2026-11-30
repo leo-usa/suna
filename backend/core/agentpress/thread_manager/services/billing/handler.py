@@ -28,7 +28,13 @@ class BillingHandler:
             
             cache_creation_tokens = int(usage.get("cache_creation_input_tokens", 0) or 0)
             if cache_creation_tokens == 0:
-                cache_creation_tokens = int((usage.get("prompt_tokens_details") or {}).get("cache_creation_tokens", 0) or 0)
+                details = usage.get("prompt_tokens_details") or {}
+                cache_creation_tokens = int(
+                    details.get("cache_write_tokens", 0)
+                    or details.get("cache_creation_tokens", 0)
+                    or usage.get("cache_write_tokens", 0)
+                    or 0
+                )
             
             if cache_creation_tokens > 0:
                 logger.debug(f"💾 CACHE CREATION TOKENS DETECTED: {cache_creation_tokens} tokens will be charged at cache write rates")

@@ -199,7 +199,9 @@ def mark_stable_conversation_prefix(messages: List[Dict[str, Any]]) -> List[Dict
 def add_cache_control(message: Dict[str, Any]) -> Dict[str, Any]:
     from copy import deepcopy
     cached_msg = deepcopy(message)
-    content = cached_msg.get('content', '')
+    content = cached_msg.get('content')
+    if content is None:
+        content = ""
     
     if isinstance(content, list):
         if content and isinstance(content[0], dict) and content[0].get('cache_control'):
@@ -209,6 +211,20 @@ def add_cache_control(message: Dict[str, Any]) -> Dict[str, Any]:
                 if isinstance(content[i], dict) and content[i].get('type') == 'text':
                     content[i]['cache_control'] = {"type": "ephemeral"}
                     break
+            else:
+                content.append({
+                    "type": "text",
+                    "text": "",
+                    "cache_control": {"type": "ephemeral"},
+                })
+        else:
+            cached_msg['content'] = [
+                {
+                    "type": "text",
+                    "text": "",
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ]
         return cached_msg
     
     cached_msg['content'] = [

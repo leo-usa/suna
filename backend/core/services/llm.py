@@ -283,7 +283,27 @@ def _sanitize_llm_params(params: Dict[str, Any], resolved_model_name: str) -> No
         params["drop_params"] = False
 
 
-def _params_for_openrouter_fallback(params: Dict[str, Any], fallback_id: str) -> Dict[str, Any]:
+def _apply_openrouter_session_id(params: Dict[str, Any], session_id: Optional[str]) -> None:
+    """Pin OpenRouter sticky routing to a conversation/thread for prompt-cache hits."""
+    if not session_id:
+        return
+    model = str(params.get("model") or "")
+    if not model.startswith("openrouter/"):
+        return
+    sid = str(session_id)[:256]
+    extra_body = dict(params.get("extra_body") or {})
+    extra_body.setdefault("session_id", sid)
+    params["extra_body"] = extra_body
+    extra_headers = dict(params.get("extra_headers") or {})
+    extra_headers.setdefault("x-session-id", sid)
+    params["extra_headers"] = extra_headers
+
+
+def _params_for_openrouter_fallback(
+    params: Dict[str, Any],
+    fallback_id: str,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
     fallback_params = dict(params)
     fallback_params["model"] = fallback_id
     fallback_params.pop("aws_region_name", None)
@@ -293,6 +313,8 @@ def _params_for_openrouter_fallback(params: Dict[str, Any], fallback_id: str) ->
     if isinstance(output_config, dict) and output_config.get("effort"):
         extra_body["reasoning"] = {"effort": output_config["effort"]}
     fallback_params["extra_body"] = extra_body
+    sticky_session = session_id or extra_body.get("session_id")
+    _apply_openrouter_session_id(fallback_params, sticky_session)
     return fallback_params
 
 
@@ -391,6 +413,7 @@ async def make_llm_api_call(
     stop: Optional[List[str]] = None,
     frequency_penalty: Optional[float] = 0.2,
     output_config: Optional[Dict[str, Any]] = None,
+    session_id: Optional[str] = None,
 ) -> Union[Dict[str, Any], AsyncGenerator, ModelResponse]:
     messages = _strip_internal_properties(messages)
     
@@ -459,6 +482,8 @@ async def make_llm_api_call(
     if stream:
         params["stream_options"] = {"include_usage": True}
 
+    _apply_openrouter_session_id(params, session_id)
+
     _sanitize_llm_params(params, resolved_model_name)
 
     resolved_model = model_manager.get(resolved_model_name)
@@ -480,7 +505,9 @@ async def make_llm_api_call(
                 f"[LLM] Bedrock failed for {params.get('model')} after {total_time:.2f}s; "
                 f"retrying OpenRouter {fallback_id}: {str(e)[:200]}"
             )
-            fallback_params = _params_for_openrouter_fallback(params, fallback_id)
+            fallback_params = _params_for_openrouter_fallback(
+                params, fallback_id, session_id=session_id
+            )
             _sanitize_llm_params(fallback_params, fallback_id)
             fallback_start = time_module.monotonic()
             try:

@@ -577,6 +577,7 @@ class ExecutionEngine:
             native_tool_calling=processor_config.native_tool_calling,
             xml_tool_calling=processor_config.xml_tool_calling,
             stream=True,
+            session_id=self._state.thread_id,
         )
 
     async def execute_step(self) -> AsyncGenerator[Dict[str, Any], None]:
@@ -687,7 +688,8 @@ class ExecutionEngine:
                 tool_choice=tool_choice,
                 native_tool_calling=processor_config.native_tool_calling,
                 xml_tool_calling=processor_config.xml_tool_calling,
-                stream=True
+                stream=True,
+                session_id=self._state.thread_id,
             )
         except Exception as e:
             error_msg = str(e)[:200]

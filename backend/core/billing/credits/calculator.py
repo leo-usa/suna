@@ -133,3 +133,30 @@ def cached_tokens_from_usage(usage) -> int:
         nested = usage.get("prompt_tokens_details") or {}
         return int(nested.get("cached_tokens") or usage.get("cache_read_input_tokens") or 0)
     return 0
+
+
+def cache_write_tokens_from_usage(usage) -> int:
+    """Extract cache-write / cache-creation tokens from provider usage."""
+    if not usage:
+        return 0
+    direct = getattr(usage, "cache_creation_input_tokens", None)
+    if direct:
+        return int(direct)
+    details = getattr(usage, "prompt_tokens_details", None)
+    if isinstance(details, dict):
+        return int(details.get("cache_write_tokens") or details.get("cache_creation_input_tokens") or 0)
+    if details is not None:
+        return int(
+            getattr(details, "cache_write_tokens", 0)
+            or getattr(details, "cache_creation_input_tokens", 0)
+            or 0
+        )
+    if isinstance(usage, dict):
+        nested = usage.get("prompt_tokens_details") or {}
+        return int(
+            nested.get("cache_write_tokens")
+            or usage.get("cache_creation_input_tokens")
+            or usage.get("cache_write_tokens")
+            or 0
+        )
+    return 0

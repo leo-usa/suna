@@ -207,7 +207,8 @@ class LLMExecutor:
         tool_choice: str,
         native_tool_calling: bool,
         xml_tool_calling: bool,
-        stream: bool
+        stream: bool,
+        session_id: Optional[str] = None,
     ) -> Any:
         llm_call_start = time.time()
         
@@ -221,7 +222,8 @@ class LLMExecutor:
                 tools=openapi_tool_schemas,
                 tool_choice=tool_choice if native_tool_calling else "none",
                 stream=stream,
-                stop=stop_sequences if stop_sequences else None
+                stop=stop_sequences if stop_sequences else None,
+                session_id=session_id,
             )
             
             if not stream:
