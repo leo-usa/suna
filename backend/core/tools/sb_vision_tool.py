@@ -30,11 +30,13 @@ mimetypes.add_type("image/gif", ".gif")
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
 MAX_COMPRESSED_SIZE = 5 * 1024 * 1024
 
-# Compression settings
-DEFAULT_MAX_WIDTH = 1920
-DEFAULT_MAX_HEIGHT = 1080
+# Compression settings — cap resolution to limit vision tokens (patch-based billing).
+# 1280px long edge is enough for QA frames; Claude Code paste cap is ~2000px.
+DEFAULT_MAX_WIDTH = 1280
+DEFAULT_MAX_HEIGHT = 1280
 DEFAULT_JPEG_QUALITY = 85
 DEFAULT_PNG_COMPRESS_LEVEL = 6
+MAX_IMAGES_IN_CONTEXT = 3
 
 @tool_metadata(
     display_name="Image Vision",
@@ -60,29 +62,12 @@ DEFAULT_PNG_COMPRESS_LEVEL = 6
 - ALWAYS use this tool when visual information from an IMAGE file is necessary
 - Maximum file size: 10 MB
 
-**IMAGE CONTEXT MANAGEMENT - HARD LIMIT:**
-- **Maximum 3 images can be loaded in context at any time**
-- Images consume significant context tokens (1000+ tokens per image)
-- You MUST manage image context intelligently
-
-**WHEN TO KEEP IMAGES LOADED:**
-- User wants to recreate, reproduce, or rebuild what's in the image
-- Writing code based on image content (UI from screenshots, diagrams, wireframes)
-- Editing, modifying, or iterating on the image content
-- Task requires ACTIVE VISUAL REFERENCE
-- In the middle of a multi-step task involving the image
-
-**WHEN TO CLEAR IMAGES (use clear_images_from_context tool):**
-- Task is complete and images no longer needed
-- User moves to different topic unrelated to images
-- You only needed to extract information/text from images (already done)
-- Reached the 3-image limit and need to load new images
-
-**CRITICAL WARNINGS:**
-- HARD LIMIT: Cannot load more than 3 images at any time
-- Clearing too early while working on image-based tasks = incomplete/failed work
-- Keep images loaded during active work, clear when done
-- Image files remain in sandbox - clearing only removes from conversation context
+**IMAGE CONTEXT MANAGEMENT:**
+- At most 3 images keep their pixels in context; older loads are auto-replaced with a short text stub
+- Images cost vision tokens every subsequent turn until omitted — prefer the latest frames only
+- After inspecting a frame, note findings in text; re-load only if you still need the pixels
+- Image files remain in the sandbox — omitting context does not delete the file
+- Prefer cropped / lower-res frames over full 4K contact sheets
 """
 )
 class SandboxVisionTool(SandboxToolsBase):
@@ -326,9 +311,7 @@ class SandboxVisionTool(SandboxToolsBase):
             "name": "load_image",
             "description": """Loads an image file into conversation context from the /workspace directory or from a URL so you can see and analyze it.
 
-⚠️ HARD LIMIT: Maximum 3 images can be loaded in context at any time. Images consume 1000+ tokens each.
-
-Images remain in the sandbox and can be loaded again anytime. SVG files are automatically converted to PNG. **🚨 PARAMETER NAMES**: Use EXACTLY this parameter name: `file_path` (REQUIRED).""",
+At most 3 images keep pixels in context; older loads are auto-stubbed to text (re-load if needed). Prefer the latest relevant frame over stacking many screenshots. SVG converts to PNG. **Parameter**: `file_path` (REQUIRED).""",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -462,14 +445,13 @@ Images remain in the sandbox and can be loaded again anytime. SVG files are auto
                 print(f"[LoadImage] Failed to upload to cloud storage: {upload_error}")
                 return self.fail_response(f"Failed to upload image to cloud storage: {str(upload_error)}")
 
-            # Check current image count in context (enforce 3-image limit)
-            current_image_count = await self._count_images_in_context()
-            if current_image_count >= 3:
-                # Auto-clear all images to make room for new ones
-                cleared = await self._clear_all_images()
-                logger.info(f"[LoadImage] Auto-cleared {cleared} image(s) to make room (was {current_image_count}/3)")
-                current_image_count = 0
-            
+            # Older images are pruned in the deferred image-context handler (in-memory
+            # + DB omit). Also omit excess rows already flushed to DB so resumed runs
+            # do not reinject a long stack of frames.
+            omitted = await self._omit_excess_images_in_db(keep_latest=MAX_IMAGES_IN_CONTEXT - 1)
+            if omitted:
+                logger.info(f"[LoadImage] Omitted {omitted} older image_context row(s) before load")
+
             # NOTE: We do NOT save image_context here anymore!
             # Instead, we return the image data in the result, and the response_processor
             # will save the image_context AFTER the tool result is saved.
@@ -479,7 +461,11 @@ Images remain in the sandbox and can be loaded again anytime. SVG files are auto
             
             # Return structured output with _image_context_data for deferred saving
             result_data = {
-                "message": f"Successfully loaded image '{cleaned_path}' into context (reduced from {original_size/1024:.1f}KB to {len(compressed_bytes)/1024:.1f}KB).",
+                "message": (
+                    f"Successfully loaded image '{cleaned_path}' into context "
+                    f"(reduced from {original_size/1024:.1f}KB to {len(compressed_bytes)/1024:.1f}KB). "
+                    f"Older images beyond the latest {MAX_IMAGES_IN_CONTEXT} are auto-stubbed to save tokens."
+                ),
                 "file_path": cleaned_path,
                 "image_url": public_url,
                 # This special key tells response_processor to save image_context after tool result
@@ -487,6 +473,8 @@ Images remain in the sandbox and can be loaded again anytime. SVG files are auto
                     "thread_id": self.thread_id,
                     "message_content": {
                         "role": "user",
+                        "_db_type": "image_context",
+                        "_image_kind": "loaded_image",
                         "content": [
                             {"type": "text", "text": f"[Image loaded from '{cleaned_path}']"},
                             {"type": "image_url", "image_url": {"url": public_url}}
@@ -496,7 +484,8 @@ Images remain in the sandbox and can be loaded again anytime. SVG files are auto
                         "file_path": cleaned_path,
                         "mime_type": compressed_mime_type,
                         "original_size": original_size,
-                        "compressed_size": len(compressed_bytes)
+                        "compressed_size": len(compressed_bytes),
+                        "kind": "loaded_image",
                     }
                 }
             }
@@ -506,25 +495,46 @@ Images remain in the sandbox and can be loaded again anytime. SVG files are auto
         except Exception as e:
             return self.fail_response(f"An unexpected error occurred while trying to see the image: {str(e)}")
     
-    async def _count_images_in_context(self) -> int:
-        """Count how many image_context messages are currently in the conversation."""
+    async def _omit_excess_images_in_db(self, keep_latest: int) -> int:
+        """Mark older non-computer image_context rows omitted, keeping the newest N."""
+        if keep_latest < 0:
+            keep_latest = 0
         try:
-            client = await self.db.client
-            result = await client.table('messages').select('message_id').eq('thread_id', self.thread_id).eq('type', 'image_context').execute()
-            
-            return len(result.data) if result.data else 0
+            from core.cache.runtime_cache import invalidate_message_history_cache
+            from core.services.db import execute_mutate, execute
+
+            rows = await execute(
+                """
+                SELECT message_id
+                FROM messages
+                WHERE thread_id = :thread_id
+                  AND type = 'image_context'
+                  AND COALESCE(metadata->>'kind', 'loaded_image') != 'computer_screenshot'
+                  AND (metadata->>'omitted' IS NULL OR metadata->>'omitted' != 'true')
+                ORDER BY created_at ASC
+                """,
+                {"thread_id": self.thread_id},
+            )
+            if not rows or len(rows) <= keep_latest:
+                return 0
+            to_omit = [str(r["message_id"]) for r in rows[: len(rows) - keep_latest]]
+            if not to_omit:
+                return 0
+            placeholders = ", ".join(f":id_{i}" for i in range(len(to_omit)))
+            params = {f"id_{i}": mid for i, mid in enumerate(to_omit)}
+            await execute_mutate(
+                f"""
+                UPDATE messages
+                SET metadata = COALESCE(metadata, '{{}}'::jsonb) || '{{"omitted": true}}'::jsonb,
+                    updated_at = NOW()
+                WHERE message_id IN ({placeholders})
+                """,
+                params,
+            )
+            await invalidate_message_history_cache(self.thread_id)
+            return len(to_omit)
         except Exception as e:
-            print(f"[LoadImage] Error counting images in context: {e}")
-            return 0
-    
-    async def _clear_all_images(self) -> int:
-        """Remove all image_context messages from the thread."""
-        try:
-            client = await self.db.client
-            result = await client.table('messages').delete().eq('thread_id', self.thread_id).eq('type', 'image_context').execute()
-            return len(result.data) if result.data else 0
-        except Exception as e:
-            print(f"[LoadImage] Error clearing images: {e}")
+            logger.warning(f"[LoadImage] Error omitting excess images: {e}")
             return 0
 
     # @openapi_schema({

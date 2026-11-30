@@ -183,7 +183,15 @@ def _save_debug_input(params: Dict[str, Any]) -> Optional[str]:
     )
 
 
-_INTERNAL_MESSAGE_PROPERTIES = {"message_id"}
+_INTERNAL_MESSAGE_PROPERTIES = {
+    "message_id",
+    "_db_type",
+    "_image_kind",
+    "_image_omitted",
+    "_is_summary_inline",
+    "_already_archived",
+    "_is_summary",
+}
 
 
 def _strip_internal_properties(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

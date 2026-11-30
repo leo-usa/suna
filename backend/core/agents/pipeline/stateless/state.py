@@ -14,6 +14,17 @@ if TYPE_CHECKING:
     from core.agents.pipeline.context import PipelineContext
 
 
+# Keep only the latest N workspace load_image payloads with pixels; older ones
+# become text stubs so visual QA loops do not re-bill every prior frame.
+MAX_LOADED_IMAGES_IN_CONTEXT = 3
+
+_LOADED_IMAGE_PREFIX = "[Image loaded from '"
+_OMITTED_IMAGE_TEMPLATE = (
+    "[Prior image from '{path}' omitted to save tokens. "
+    "Re-load with load_image if you still need the pixels.]"
+)
+
+
 def _is_computer_screen_observation(msg: Dict[str, Any]) -> bool:
     content = msg.get("content")
     if not isinstance(content, list):
@@ -35,6 +46,56 @@ def _is_computer_screen_observation(msg: Dict[str, Any]) -> bool:
             ):
                 is_computer_screen = True
     return has_image and is_computer_screen
+
+
+def _extract_loaded_image_path(msg: Dict[str, Any]) -> Optional[str]:
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return None
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "text":
+            continue
+        text = str(part.get("text") or "")
+        if text.startswith(_LOADED_IMAGE_PREFIX) and "']" in text:
+            return text[len(_LOADED_IMAGE_PREFIX) : text.find("']", len(_LOADED_IMAGE_PREFIX))]
+        if text.startswith("[Prior image from '") and "omitted to save tokens" in text:
+            start = len("[Prior image from '")
+            end = text.find("'", start)
+            if end > start:
+                return text[start:end]
+    return None
+
+
+def _is_active_loaded_image(msg: Dict[str, Any]) -> bool:
+    """True when the message still carries image pixels from load_image."""
+    if msg.get("_image_kind") == "computer_screenshot" or _is_computer_screen_observation(msg):
+        return False
+    if msg.get("_image_omitted"):
+        return False
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return False
+    has_image = False
+    has_loaded_text = False
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "image_url" and (part.get("image_url") or {}).get("url"):
+            has_image = True
+        if part.get("type") == "text" and str(part.get("text") or "").startswith(_LOADED_IMAGE_PREFIX):
+            has_loaded_text = True
+    return has_image and has_loaded_text
+
+
+def _omit_loaded_image_message(msg: Dict[str, Any]) -> Dict[str, Any]:
+    path = _extract_loaded_image_path(msg) or "unknown"
+    omitted = dict(msg)
+    omitted["content"] = [
+        {"type": "text", "text": _OMITTED_IMAGE_TEMPLATE.format(path=path)}
+    ]
+    omitted["_image_omitted"] = True
+    omitted["_image_kind"] = "loaded_image"
+    return omitted
 
 
 def _sanitize_tool_call_arguments(tool_call: Dict[str, Any]) -> Dict[str, Any]:
@@ -160,6 +221,10 @@ class RunState:
                 await self._load_messages_from_db()
             except Exception as e:
                 logger.error(f"[RunState] Message load retry failed: {e}")
+
+        # Drop excess workspace image pixels from prior load_image calls so a
+        # resumed visual-QA thread does not re-bill every historical frame.
+        self.prune_loaded_images(keep_latest=MAX_LOADED_IMAGES_IN_CONTEXT)
 
         logger.info(f"[RunState] {self.run_id}: {len(self._messages)} msgs loaded")
 
@@ -304,6 +369,40 @@ class RunState:
                 continue
             kept.append(msg)
         self._messages = kept
+
+    def prune_loaded_images(self, keep_latest: int = MAX_LOADED_IMAGES_IN_CONTEXT) -> List[str]:
+        """Strip pixels from older load_image messages; keep the newest ``keep_latest``.
+
+        Returns message_ids that were converted to text stubs (for DB omit).
+        """
+        if keep_latest < 0:
+            keep_latest = 0
+
+        active_indices = [
+            i for i, msg in enumerate(self._messages) if _is_active_loaded_image(msg)
+        ]
+        if len(active_indices) <= keep_latest:
+            return []
+
+        to_omit = set(active_indices[: len(active_indices) - keep_latest])
+        pruned_ids: List[str] = []
+        kept: Deque[Dict[str, Any]] = deque()
+        for i, msg in enumerate(self._messages):
+            if i in to_omit:
+                omitted = _omit_loaded_image_message(msg)
+                mid = omitted.get("message_id")
+                if mid:
+                    pruned_ids.append(str(mid))
+                kept.append(omitted)
+            else:
+                kept.append(msg)
+        self._messages = kept
+        if pruned_ids:
+            logger.info(
+                f"[RunState] Pruned {len(pruned_ids)} loaded image(s); "
+                f"keeping latest {keep_latest} with pixels"
+            )
+        return pruned_ids
 
     def add_message(
         self,

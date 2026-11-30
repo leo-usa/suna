@@ -58,9 +58,16 @@ class MessageFetcher:
     
     async def _fetch_image_contexts(self, thread_id: str, threads_repo) -> List[Dict[str, Any]]:
         try:
+            from core.agents.pipeline.stateless.state import MAX_LOADED_IMAGES_IN_CONTEXT
+
             image_messages = await threads_repo.get_image_context_messages(thread_id)
             if not image_messages:
                 return []
+
+            # Only reinject the newest N frames; older omitted rows are already filtered
+            # in SQL, but a long visual-QA thread can still have many active ones.
+            if len(image_messages) > MAX_LOADED_IMAGES_IN_CONTEXT:
+                image_messages = image_messages[-MAX_LOADED_IMAGES_IN_CONTEXT:]
             
             parsed_contexts = []
             for item in image_messages:
@@ -75,6 +82,16 @@ class MessageFetcher:
                 if isinstance(content, dict):
                     content['message_id'] = item['message_id']
                     content['_image_context'] = True
+                    meta = item.get('metadata') or {}
+                    if isinstance(meta, str):
+                        try:
+                            meta = json.loads(meta)
+                        except json.JSONDecodeError:
+                            meta = {}
+                    if not isinstance(meta, dict):
+                        meta = {}
+                    content.setdefault('_image_kind', meta.get('kind') or 'loaded_image')
+                    content.setdefault('_db_type', 'image_context')
                     parsed_contexts.append(content)
             
             return parsed_contexts

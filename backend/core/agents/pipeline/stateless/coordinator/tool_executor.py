@@ -367,8 +367,27 @@ class ToolExecutor:
                 logger.warning("_image_context_data missing message_content, skipping")
                 return
 
-            if metadata.get("kind") == "computer_screenshot":
+            is_computer = metadata.get("kind") == "computer_screenshot"
+            if is_computer:
                 self._state.drop_computer_screen_observations()
+            else:
+                # Keep room for the new image: strip pixels from older load_image msgs.
+                from core.agents.pipeline.stateless.state import MAX_LOADED_IMAGES_IN_CONTEXT
+
+                pruned_ids = self._state.prune_loaded_images(
+                    keep_latest=max(0, MAX_LOADED_IMAGES_IN_CONTEXT - 1)
+                )
+                if pruned_ids:
+                    await self._omit_image_context_messages(pruned_ids)
+
+            # Ensure WAL persists as image_context (not role=user) and is identifiable.
+            if isinstance(message_content, dict):
+                message_content = dict(message_content)
+                message_content.setdefault("_db_type", "image_context")
+                message_content.setdefault(
+                    "_image_kind",
+                    "computer_screenshot" if is_computer else "loaded_image",
+                )
 
             self._state.add_message(
                 message_content,
@@ -423,6 +442,33 @@ class ToolExecutor:
             
         except Exception as e:
             logger.error(f"[DeferredImageContext] Error processing image context: {e}", exc_info=True)
+
+    async def _omit_image_context_messages(self, message_ids: List[str]) -> None:
+        """Mark pruned load_image context rows omitted so future runs don't reinject pixels."""
+        if not message_ids:
+            return
+        try:
+            from core.cache.runtime_cache import invalidate_message_history_cache
+            from core.services.db import execute_mutate
+
+            placeholders = ", ".join(f":id_{i}" for i in range(len(message_ids)))
+            params = {f"id_{i}": mid for i, mid in enumerate(message_ids)}
+            await execute_mutate(
+                f"""
+                UPDATE messages
+                SET metadata = COALESCE(metadata, '{{}}'::jsonb) || '{{"omitted": true}}'::jsonb,
+                    updated_at = NOW()
+                WHERE message_id IN ({placeholders})
+                  AND (metadata->>'omitted' IS NULL OR metadata->>'omitted' != 'true')
+                """,
+                params,
+            )
+            thread_id = self._message_builder._get_thread_id()
+            if thread_id:
+                await invalidate_message_history_cache(thread_id)
+            logger.info(f"[DeferredImageContext] Marked {len(message_ids)} image(s) omitted in DB")
+        except Exception as e:
+            logger.warning(f"[DeferredImageContext] Failed to omit pruned images in DB: {e}")
 
     async def _handle_terminating_tool(self, tc_id: str, name: str) -> AsyncGenerator[Dict[str, Any], None]:
         self._state.complete()
