@@ -45,16 +45,27 @@ def test_expensive_model_detection_for_sol_and_luna():
     assert maybe_computer_model("dobby/gpt-6-luna") is None
 
 
-def test_should_route_only_when_computer_already_used():
-    assert should_route_computer_to_cheap_model(
-        "dobby/gpt-6.1-sol",
-        thread_has_computer=False,
-    ) is False
+def test_should_route_only_for_active_computer_step_not_whole_thread():
+    # Prior computer use on the thread must NOT sticky-force Luna.
     assert should_route_computer_to_cheap_model(
         "dobby/gpt-6.1-sol",
         thread_has_computer=True,
-    ) is True
+    ) is False
 
+    # Fresh user turn after computer work → stay on selected model.
+    state = MagicMock()
+    state._tool_results = {}
+    state._messages = [
+        {"role": "tool", "content": {"name": "computer_screenshot", "result": "ok"}},
+        {"role": "user", "content": "Now write a Blender script for the logo."},
+    ]
+    assert should_route_computer_to_cheap_model(
+        "dobby/claude-sonnet-5.5",
+        state=state,
+        thread_has_computer=True,
+    ) is False
+
+    # Latest tool batch is computer → route to cheap model.
     state = MagicMock()
     result = MagicMock()
     result.tool_name = "computer_ui_click"
@@ -64,6 +75,37 @@ def test_should_route_only_when_computer_already_used():
         "dobby/gpt-6.1-sol",
         state=state,
         thread_has_computer=False,
+    ) is True
+
+    # Trailing non-computer tools → selected model.
+    state = MagicMock()
+    state._tool_results = {}
+    state._messages = [
+        {"role": "assistant", "content": "ok", "tool_calls": [{"id": "1"}]},
+        {"role": "tool", "content": {"name": "execute_command", "output": "Blender 4.2"}},
+    ]
+    assert should_route_computer_to_cheap_model(
+        "dobby/claude-opus-5.5",
+        state=state,
+        thread_has_computer=True,
+    ) is False
+
+    # Screenshot observation still in the trailing context → cheap model.
+    state = MagicMock()
+    state._tool_results = {}
+    state._messages = [
+        {
+            "role": "user",
+            "_image_kind": "computer_screenshot",
+            "content": [
+                {"type": "text", "text": "Current Mac screen"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}},
+            ],
+        }
+    ]
+    assert should_route_computer_to_cheap_model(
+        "dobby/claude-sonnet-5.5",
+        state=state,
     ) is True
 
     # Cheap model never routes.

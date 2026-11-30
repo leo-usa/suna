@@ -193,30 +193,26 @@ class StatelessCoordinator(BaseCoordinator):
         from core.tools.computer_cost_controls import (
             maybe_computer_model,
             should_route_computer_to_cheap_model,
-            thread_has_computer_tools,
         )
 
-        # Computer-use loops on premium models are extremely expensive (long
-        # AX/screenshot context). Route to a cheap vision model once computer
-        # tools have been used on this thread/run.
-        try:
-            has_computer_history = await thread_has_computer_tools(ctx.thread_id)
-        except Exception as e:
-            logger.warning(f"[Coordinator] computer history check failed: {e}")
-            has_computer_history = False
+        # Always re-anchor to the user-selected model each step so we can leave
+        # the cheap computer path after the screen loop ends.
+        selected = ctx.model_name or self._state.model_name
+        self._state.model_name = selected
 
+        # Computer-use steps (screenshot / click / AX) on premium models are
+        # expensive — use Luna only for those steps, not the whole thread.
         if should_route_computer_to_cheap_model(
-            self._state.model_name,
+            selected,
             tool_registry=self._tool_registry,
             state=self._state,
-            thread_has_computer=has_computer_history,
         ):
-            cheap = maybe_computer_model(self._state.model_name)
+            cheap = maybe_computer_model(selected)
             if cheap:
                 new_model = model_manager.resolve_model_id(cheap) or cheap
                 logger.info(
-                    f"💻 Computer-use on expensive model — switching from "
-                    f"{self._state.model_name} to {new_model}"
+                    f"💻 Active computer-use step — using {new_model} "
+                    f"(selected {selected})"
                 )
                 self._state.model_name = new_model
                 return

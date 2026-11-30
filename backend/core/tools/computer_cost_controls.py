@@ -135,6 +135,102 @@ def _tool_name_from_message(msg: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _is_computer_screenshot_message(msg: Dict[str, Any]) -> bool:
+    if not isinstance(msg, dict):
+        return False
+    if msg.get("_image_kind") == "computer_screenshot":
+        return True
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return False
+    has_image = False
+    is_screen = False
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "image_url":
+            has_image = True
+        if part.get("type") == "text":
+            text = str(part.get("text") or "")
+            if (
+                text.startswith("Current screen")
+                or text.startswith("Current Mac screen")
+                or text.startswith("Actions so far")
+                or text.strip() == "[Screenshot of this computer]"
+            ):
+                is_screen = True
+    return has_image and is_screen
+
+
+def latest_turn_is_computer_use(state) -> bool:
+    """True only when the model is mid computer-use loop right now.
+
+    Looks at the trailing messages: computer tool results and/or a fresh
+    computer screenshot observation. A new user message, or a trailing batch of
+    non-computer tools (shell, files, ask, …), means we should stay on the
+    user-selected model.
+    """
+    if not state:
+        return False
+
+    messages = list(getattr(state, "_messages", None) or [])
+    if messages:
+        last = messages[-1]
+        # Brand-new user turn (not a screenshot observation) → selected model,
+        # even if _tool_results still holds an older computer_* result.
+        if (
+            isinstance(last, dict)
+            and (last.get("role") == "user" or last.get("type") == "user")
+            and not _is_computer_screenshot_message(last)
+        ):
+            return False
+
+    # Pending results from the step that just finished (same run).
+    results = getattr(state, "_tool_results", None) or {}
+    if results:
+        latest = list(results.values())[-1]
+        if is_computer_tool_name(getattr(latest, "tool_name", None)):
+            return True
+
+    if not messages:
+        return False
+
+    i = len(messages) - 1
+    saw_computer_tool = False
+
+    while i >= 0:
+        msg = messages[i]
+        if not isinstance(msg, dict):
+            i -= 1
+            continue
+
+        role = msg.get("role")
+        msg_type = msg.get("type")
+
+        if _is_computer_screenshot_message(msg):
+            return True
+
+        if role == "tool" or msg_type == "tool":
+            name = _tool_name_from_message(msg)
+            if is_computer_tool_name(name):
+                saw_computer_tool = True
+            elif name and not saw_computer_tool:
+                # Latest tool batch is non-computer → stay on selected model.
+                return False
+            i -= 1
+            continue
+
+        if role == "assistant" or msg_type == "assistant":
+            break
+
+        if role == "user" or msg_type == "user":
+            return False
+
+        i -= 1
+
+    return saw_computer_tool
+
+
 def should_route_computer_to_cheap_model(
     model_id: Optional[str],
     *,
@@ -142,16 +238,16 @@ def should_route_computer_to_cheap_model(
     state=None,
     thread_has_computer: bool = False,
 ) -> bool:
+    """Route to Luna only for the active computer-use step, not the whole thread.
+
+    ``thread_has_computer`` is ignored for sticky routing — once any computer
+    tool appeared on a thread we used to force Luna forever, which wrongly
+    billed coding / planning steps on the cheap model after screen capture.
+    """
     if not is_expensive_for_computer(model_id):
         return False
-    if thread_has_computer:
-        return True
-    if state_has_computer_tools(state):
-        return True
-    # Do not force Luna merely because computer tools are registered on desktop —
-    # that would downgrade every local coding chat. Only route when computer
-    # tools have already been used (this run or prior turns on the thread).
-    return False
+    # tool_registry / thread_has_computer intentionally unused for sticky force.
+    return latest_turn_is_computer_use(state)
 
 
 async def omit_previous_computer_tool_results(
