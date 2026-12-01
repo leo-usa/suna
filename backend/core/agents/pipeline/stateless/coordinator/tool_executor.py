@@ -371,10 +371,13 @@ class ToolExecutor:
             if is_computer:
                 self._state.drop_computer_screen_observations()
             else:
-                # Keep room for the new image: strip pixels from older load_image msgs.
+                # Mark overflow images omitted in DB for the *next* run, but do
+                # not rewrite in-memory history mid-run — that mutates the
+                # Anthropic prompt-cache prefix and drops hit rate to the old
+                # system-only entry (seen as step N falling back to ~65k read).
                 from core.agents.pipeline.stateless.state import MAX_LOADED_IMAGES_IN_CONTEXT
 
-                pruned_ids = self._state.prune_loaded_images(
+                pruned_ids = self._state.loaded_image_ids_beyond_keep(
                     keep_latest=max(0, MAX_LOADED_IMAGES_IN_CONTEXT - 1)
                 )
                 if pruned_ids:

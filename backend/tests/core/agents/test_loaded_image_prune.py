@@ -62,6 +62,25 @@ def test_prune_keeps_only_latest_n_with_pixels():
     assert len(stubs) == 2
 
 
+def test_loaded_image_ids_beyond_keep_does_not_mutate_history():
+    """Mid-run omit must not rewrite already-sent images (prompt-cache prefix)."""
+    state = RunState.__new__(RunState)
+    state._messages = deque(
+        [
+            _loaded("out/a.png"),
+            _loaded("out/b.png"),
+            _loaded("out/c.png"),
+            _loaded("out/d.png"),
+        ]
+    )
+    before = [m["content"] for m in state._messages]
+
+    ids = state.loaded_image_ids_beyond_keep(keep_latest=2)
+    assert ids == ["id-out/a.png", "id-out/b.png"]
+    assert [m["content"] for m in state._messages] == before
+    assert all(_is_active_loaded_image(m) for m in state._messages)
+
+
 def test_default_cap_matches_constant():
     assert MAX_LOADED_IMAGES_IN_CONTEXT == 3
 

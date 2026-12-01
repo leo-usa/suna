@@ -370,10 +370,37 @@ class RunState:
             kept.append(msg)
         self._messages = kept
 
+    def loaded_image_ids_beyond_keep(
+        self, keep_latest: int = MAX_LOADED_IMAGES_IN_CONTEXT
+    ) -> List[str]:
+        """Overflow load_image message_ids, oldest first — does not mutate state.
+
+        Use this mid-run when a new image arrives: mutating already-sent image
+        messages rewrites the Anthropic prompt-cache prefix and forces a full
+        cache rewrite on the next step.
+        """
+        if keep_latest < 0:
+            keep_latest = 0
+
+        active = [
+            msg for msg in self._messages if _is_active_loaded_image(msg)
+        ]
+        if len(active) <= keep_latest:
+            return []
+
+        overflow = active[: len(active) - keep_latest]
+        return [
+            str(msg.get("message_id"))
+            for msg in overflow
+            if msg.get("message_id")
+        ]
+
     def prune_loaded_images(self, keep_latest: int = MAX_LOADED_IMAGES_IN_CONTEXT) -> List[str]:
         """Strip pixels from older load_image messages; keep the newest ``keep_latest``.
 
         Returns message_ids that were converted to text stubs (for DB omit).
+        Prefer ``loaded_image_ids_beyond_keep`` mid-run so in-memory history
+        (and prompt cache) stay stable until the next thread load.
         """
         if keep_latest < 0:
             keep_latest = 0
