@@ -937,17 +937,12 @@ class TestPromptCaching:
         
         cached_msg = add_cache_control(msg)
         
-        # Should preserve tool_calls
+        # Should preserve tool_calls and mark the last one (Bedrock-safe breakpoint)
         assert "tool_calls" in cached_msg
-        assert cached_msg["tool_calls"] == msg["tool_calls"]
-        
-        # Content should have cache_control
-        if isinstance(cached_msg["content"], list):
-            has_cache_control = any(
-                isinstance(c, dict) and "cache_control" in c 
-                for c in cached_msg["content"]
-            )
-            assert has_cache_control
+        assert len(cached_msg["tool_calls"]) == len(msg["tool_calls"])
+        assert cached_msg["tool_calls"][0]["id"] == msg["tool_calls"][0]["id"]
+        assert cached_msg["tool_calls"][-1].get("cache_control") == {"type": "ephemeral"}
+        assert cached_msg["content"] == msg["content"]
             
     @pytest.mark.asyncio
     @pytest.mark.timeout(UNIT_TEST_TIMEOUT)

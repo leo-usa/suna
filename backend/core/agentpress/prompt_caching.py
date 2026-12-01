@@ -196,45 +196,105 @@ def mark_stable_conversation_prefix(messages: List[Dict[str, Any]]) -> List[Dict
     return updated
 
 
+def _has_meaningful_text_content(content: Any) -> bool:
+    if content is None:
+        return False
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "text" and str(part.get("text") or "").strip():
+                return True
+            if part.get("type") in ("image_url", "image", "document"):
+                return True
+    return False
+
+
+def _attach_cache_control(target: Dict[str, Any]) -> None:
+    if "cache_control" not in target:
+        target["cache_control"] = {"type": "ephemeral"}
+
+
 def add_cache_control(message: Dict[str, Any]) -> Dict[str, Any]:
+    """Mark a message as the end of the Anthropic/Bedrock cacheable prefix.
+
+    Important: assistant turns that only have tool_calls (content is null/empty)
+    must put cache_control on the last tool_call. LiteLLM strips empty text
+    blocks before Bedrock conversion, which silently dropped our conversation
+    breakpoint and left only the system-prompt cache (~tens of k) active.
+    """
     from copy import deepcopy
     cached_msg = deepcopy(message)
     content = cached_msg.get('content')
+
+    # OpenAI-style tool_calls: put the breakpoint after the last toolUse so the
+    # assistant's tool call itself stays inside the cached prefix.
+    tool_calls = cached_msg.get("tool_calls")
+    if isinstance(tool_calls, list) and tool_calls and not _has_meaningful_text_content(content):
+        last = tool_calls[-1]
+        if isinstance(last, dict):
+            _attach_cache_control(last)
+            # Avoid leaving a dangling empty text block that providers strip.
+            if content is None or content == "" or content == []:
+                cached_msg["content"] = None
+            return cached_msg
+
     if content is None:
         content = ""
-    
+
     if isinstance(content, list):
         if content and isinstance(content[0], dict) and content[0].get('cache_control'):
             return cached_msg
         if content:
+            # Prefer last tool_use block when present (Anthropic native format).
+            for i in range(len(content) - 1, -1, -1):
+                part = content[i]
+                if isinstance(part, dict) and part.get("type") == "tool_use":
+                    _attach_cache_control(part)
+                    return cached_msg
             for i in range(len(content) - 1, -1, -1):
                 if isinstance(content[i], dict) and content[i].get('type') == 'text':
-                    content[i]['cache_control'] = {"type": "ephemeral"}
+                    # Never use an empty text carrier — providers drop it and
+                    # the conversation cache breakpoint disappears with it.
+                    if not str(content[i].get("text") or "").strip():
+                        content[i]["text"] = "."
+                    _attach_cache_control(content[i])
                     break
             else:
                 content.append({
                     "type": "text",
-                    "text": "",
+                    "text": ".",
                     "cache_control": {"type": "ephemeral"},
                 })
         else:
             cached_msg['content'] = [
                 {
                     "type": "text",
-                    "text": "",
+                    "text": ".",
                     "cache_control": {"type": "ephemeral"},
                 }
             ]
         return cached_msg
-    
+
+    # Assistant with tool_calls + string content: still prefer last tool_call so
+    # toolUse stays inside the cached prefix (text comes before toolUse).
+    if isinstance(tool_calls, list) and tool_calls:
+        last = tool_calls[-1]
+        if isinstance(last, dict):
+            _attach_cache_control(last)
+            return cached_msg
+
+    text = str(content) if str(content).strip() else "."
     cached_msg['content'] = [
         {
             "type": "text",
-            "text": str(content),
+            "text": text,
             "cache_control": {"type": "ephemeral"}
         }
     ]
-    
+
     return cached_msg
 
 
