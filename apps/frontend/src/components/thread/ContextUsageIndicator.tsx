@@ -147,13 +147,8 @@ export const ContextUsageIndicator = ({
               </svg>
             </div>
             {summarizing && (
-              <span className="text-[11px] text-muted-foreground font-medium animate-pulse">
+              <span className="text-[11px] text-muted-foreground font-medium animate-pulse whitespace-nowrap">
                 Summarizing...
-              </span>
-            )}
-            {premiumWarn && (
-              <span className="hidden md:inline text-[11px] text-amber-600 dark:text-amber-400 font-medium max-w-[11rem] truncate">
-                Large thread — use Luna or a new chat
               </span>
             )}
           </div>

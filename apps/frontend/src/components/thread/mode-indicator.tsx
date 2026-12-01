@@ -294,7 +294,7 @@ export const ModeIndicator = memo(function ModeIndicator({ compact = false }: { 
         <button
           className={cn(
             compact
-              ? 'h-10 max-w-[46vw] sm:max-w-[200px] px-2 bg-transparent border-[1.5px] border-border rounded-2xl text-muted-foreground hover:text-foreground hover:bg-accent/50 flex items-center gap-1.5 cursor-pointer'
+              ? 'h-10 max-w-[9.5rem] sm:max-w-[10.5rem] px-2 bg-transparent border-[1.5px] border-border rounded-2xl text-muted-foreground hover:text-foreground hover:bg-accent/50 flex items-center gap-1.5 cursor-pointer min-w-0'
               : 'flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 min-h-9 py-1 rounded-lg transition-all duration-150 cursor-pointer touch-manipulation hover:bg-accent/50 active:bg-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2'
           )}
           aria-label={t('selectModel')}

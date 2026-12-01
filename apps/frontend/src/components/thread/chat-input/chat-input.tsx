@@ -1520,55 +1520,67 @@ export const ChatInput = memo(forwardRef<ChatInputHandles, ChatInputProps>(
     ), [hideAttachments, loading, disabled, isAgentRunning, isUploading, sandboxId, projectId, messages, isLoggedIn, isFreeTier, quickIntegrations, integrationIcons, handleOpenRegistry, handleOpenPlanModal, threadId, isSunaAgent, sunaAgentModes, onModeDeselect, isModeDismissing, handleModeDeselect]);
 
     const rightControls = useMemo(() => (
-      <div className='flex items-center gap-1.5 sm:gap-2 flex-shrink-0'>
-        
-        {/* Hide context indicator on mobile - not critical */}
-        <div className="hidden sm:block">
-          {threadId && (
-            <ContextUsageIndicator 
-              threadId={threadId}
-              modelName={selectedModel ? getActualModelId(selectedModel) : selectedModel}
-            />
+      <div className='flex items-center gap-1 sm:gap-1.5 flex-shrink-0 min-w-0'>
+        {/* Shrinkable cluster — never push Submit off-screen */}
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 overflow-hidden">
+          {/* Hide context indicator on mobile - not critical */}
+          <div className="hidden sm:block flex-shrink-0">
+            {threadId && (
+              <ContextUsageIndicator
+                threadId={threadId}
+                modelName={selectedModel ? getActualModelId(selectedModel) : selectedModel}
+              />
+            )}
+          </div>
+
+          <div className="min-w-0 flex-shrink">
+            <ModeIndicator compact />
+          </div>
+
+          {!hideAgentSelection && (
+            <div className="flex-shrink-0">
+              <UnifiedConfigMenu
+                isLoggedIn={isLoggedIn}
+                selectedAgentId={selectedAgentId}
+                onAgentSelect={onAgentSelect}
+              />
+            </div>
+          )}
+
+          {isLoggedIn && (
+            <div className="flex-shrink-0">
+              <VoiceRecorder
+                onRecordingStart={handleVoiceStart}
+                onLiveText={handleVoiceLive}
+                onRecordingCancel={handleVoiceCancel}
+                onRecordingEnd={handleVoiceEnd}
+                onTranscription={handleTranscription}
+                disabled={loading || (disabled && !isAgentRunning)}
+              />
+            </div>
           )}
         </div>
 
-        <ModeIndicator compact />
-
-        {!hideAgentSelection && (
-          <UnifiedConfigMenu
-            isLoggedIn={isLoggedIn}
-            selectedAgentId={selectedAgentId}
-            onAgentSelect={onAgentSelect}
+        <div className="flex-shrink-0">
+          <SubmitButton
+            hasContent={hasContent}
+            hasFiles={hasFiles}
+            isAgentRunning={isAgentRunning}
+            loading={loading}
+            disabled={disabled}
+            isUploading={isUploading}
+            onStopAgent={onStopAgent}
+            onSubmit={handleSubmit}
+            buttonLoaderVariant={buttonLoaderVariant}
+            pendingFilesCount={pendingFilesCount}
           />
-        )}
-
-        {isLoggedIn && <VoiceRecorder
-          onRecordingStart={handleVoiceStart}
-          onLiveText={handleVoiceLive}
-          onRecordingCancel={handleVoiceCancel}
-          onRecordingEnd={handleVoiceEnd}
-          onTranscription={handleTranscription}
-          disabled={loading || (disabled && !isAgentRunning)}
-        />}
-
-        <SubmitButton
-          hasContent={hasContent}
-          hasFiles={hasFiles}
-          isAgentRunning={isAgentRunning}
-          loading={loading}
-          disabled={disabled}
-          isUploading={isUploading}
-          onStopAgent={onStopAgent}
-          onSubmit={handleSubmit}
-          buttonLoaderVariant={buttonLoaderVariant}
-          pendingFilesCount={pendingFilesCount}
-        />
+        </div>
       </div>
     ), [isLoggedIn, loading, disabled, handleVoiceStart, handleVoiceLive, handleVoiceCancel, handleVoiceEnd, handleTranscription, isAgentRunning, hasContent, hasFiles, isUploading, onStopAgent, handleSubmit, buttonLoaderVariant, pendingFilesCount, hideAgentSelection, selectedAgentId, onAgentSelect, threadId, selectedModel, getActualModelId]);
 
     const renderControls = useMemo(() => (
-      <div className="flex items-center justify-between mt-0 mb-1 px-1.5 sm:px-2 gap-1 sm:gap-1.5">
-        {leftControls}
+      <div className="flex items-center justify-between mt-0 mb-1 px-1.5 sm:px-2 gap-1 sm:gap-1.5 min-w-0">
+        <div className="min-w-0 overflow-hidden">{leftControls}</div>
         {rightControls}
       </div>
     ), [leftControls, rightControls]);
