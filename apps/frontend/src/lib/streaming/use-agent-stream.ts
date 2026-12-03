@@ -107,6 +107,7 @@ export function useAgentStream(
   
   const pendingChunksRef = useRef<Array<{ content: string; sequence: number }>>([]);
   const rafIdRef = useRef<number | null>(null);
+  const summarizingActiveRef = useRef(false);
   
   const toolCallThrottleRef = useRef<{
     lastUpdate: number;
@@ -321,7 +322,28 @@ export function useAgentStream(
     if (threadIdRef.current !== threadId) return;
     
     const processed = processStreamData(rawData, accumulatorRef.current);
-    
+
+    // Compaction always finishes before its step's LLM/tool activity, so
+    // agent progress proves a "started" compaction is over. The matching
+    // "completed" event can be lost on a stream reconnect (the backend
+    // skips catch-up on reconnect), which would otherwise leave the
+    // compaction notice spinning until the whole run ends.
+    if (
+      summarizingActiveRef.current &&
+      (processed.type === 'text_chunk' ||
+        processed.type === 'tool_call_chunk' ||
+        processed.type === 'tool_result' ||
+        processed.type === 'tool_output_stream' ||
+        (processed.type === 'context_usage' && processed.compressed))
+    ) {
+      summarizingActiveRef.current = false;
+      import('@/stores/context-usage-store')
+        .then(({ useContextUsageStore }) => {
+          useContextUsageStore.getState().clearSummarizing(threadId);
+        })
+        .catch(() => {});
+    }
+
     switch (processed.type) {
       case 'text_chunk':
         if (processed.content) {
@@ -450,6 +472,7 @@ export function useAgentStream(
 
       case 'ux_summarizing':
         if (processed.uxSummarizing) {
+          summarizingActiveRef.current = processed.uxSummarizing.status === 'started';
           import('@/stores/context-usage-store').then(({ useContextUsageStore }) => {
             useContextUsageStore.getState().setSummarizing(threadId, {
               status: processed.uxSummarizing!.status,
