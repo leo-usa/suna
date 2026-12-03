@@ -741,6 +741,59 @@ class TestCompactionSummaryPersistence:
         insert_mock.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_archive_transient_failure_retries_once_and_succeeds(self):
+        """Regression: Redis connection exhaustion made the local runner
+        look offline and the archiver threw — one retry must recover the
+        compaction (and the summary persistence) instead of failing it."""
+        from core.agents.pipeline.stateless.context.archiver import ArchiveResult
+
+        engine = self._make_engine()
+        insert_mock = AsyncMock(return_value={"message_id": "summary-msg-id-123"})
+        result = ArchiveResult(
+            batch_number=1,
+            summary_path="/tmp/batch_001.md",
+            summary="test summary",
+            retrieval_hints=[],
+            message_count=5,
+            tool_results_count=0,
+            tokens_archived=1000,
+            full_summary_content="Archived summary text",
+        )
+        archive_mock = AsyncMock(
+            side_effect=[RuntimeError("Local runner is offline"), result]
+        )
+
+        with patch.object(ContextArchiver, "archive_messages", archive_mock), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            result_msgs, _, did_compress = await self._run_compaction(engine, insert_mock)
+
+        assert did_compress is True
+        assert archive_mock.await_count == 2
+        assert result_msgs[0].get("_is_summary_inline") is True
+        insert_mock.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_archive_failure_fallback_keeps_truncated_history(self):
+        """Regression: when summarization failed, the old fallback kept only
+        the latest user message and the agent lost all context. The fallback
+        must keep truncated recent history instead."""
+        engine = self._make_engine()
+        insert_mock = AsyncMock()
+        archive_mock = AsyncMock(side_effect=RuntimeError("Local runner is offline"))
+
+        with patch.object(ContextArchiver, "archive_messages", archive_mock), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            result_msgs, _, did_compress = await self._run_compaction(engine, insert_mock)
+
+        assert did_compress is True
+        assert len(result_msgs) > 1, "Fallback must not reduce to a single message"
+        assert any(
+            m.get("role") == "user" and "blog" in str(m.get("content", ""))
+            for m in result_msgs
+        )
+        insert_mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_summary_text_with_lone_surrogates_is_sanitized(self):
         """Regression: summary text built from truncated excerpts can contain
         lone surrogates, which are invalid UTF-8 and made the DB insert fail

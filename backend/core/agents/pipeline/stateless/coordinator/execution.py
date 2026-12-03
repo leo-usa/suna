@@ -305,11 +305,29 @@ class ExecutionEngine:
                 thread_id=self._state.thread_id,
                 db_client=db_client
             )
-            result = await archiver.archive_messages(
-                to_compress,
-                previous_summary=previous_summary,
-                working_memory=working_memory
-            )
+            # The archiver depends on Redis/sandbox RPCs that can fail
+            # transiently (e.g. Redis connection exhaustion makes the local
+            # runner look "offline"). Retry once so a blip doesn't discard
+            # the whole compaction — the archiver is delta-safe to re-run.
+            result = None
+            archive_error: Optional[Exception] = None
+            for attempt in range(2):
+                try:
+                    result = await archiver.archive_messages(
+                        to_compress,
+                        previous_summary=previous_summary,
+                        working_memory=working_memory
+                    )
+                    break
+                except Exception as e:
+                    archive_error = e
+                    if attempt == 0:
+                        logger.warning(
+                            f"[ExecutionEngine] Archive attempt failed, retrying once: {e}"
+                        )
+                        await asyncio.sleep(2)
+            if result is None:
+                raise archive_error  # type: ignore[misc]
 
             # The summary text is built from truncated message excerpts, which
             # can split surrogate pairs. Lone surrogates are not valid UTF-8
@@ -421,25 +439,43 @@ class ExecutionEngine:
             
         except Exception as e:
             logger.error(f"[ExecutionEngine] Summarization failed: {e}")
-            
+
             await stream_summarizing(self._state.stream_key, status="failed")
-            
-            latest_user_msg = None
-            for msg in reversed(messages):
-                if msg.get('role') == 'user':
-                    latest_user_msg = msg
-                    break
-            
-            if latest_user_msg:
+
+            # Keep as much recent history as fits instead of dropping
+            # everything but the latest user message — that left the agent
+            # with no context at all when the archiver hit a transient
+            # failure. Truncate aggressively, then drop the oldest
+            # messages until the estimate fits the threshold.
+            fallback_messages = self._compress_working_memory(messages, safety_threshold)
+            fallback_messages = self._emergency_truncate(fallback_messages)
+            new_tokens = await self.fast_token_count(
+                [system_prompt] + fallback_messages,
+                self._state.model_name,
+                tools=tools,
+                tool_choice=tool_choice,
+            )
+            while new_tokens >= safety_threshold and len(fallback_messages) > 10:
+                fallback_messages = fallback_messages[50:]
+                while fallback_messages and fallback_messages[0].get('role') == 'tool':
+                    fallback_messages = fallback_messages[1:]
                 new_tokens = await self.fast_token_count(
-                    [system_prompt, latest_user_msg],
+                    [system_prompt] + fallback_messages,
                     self._state.model_name,
                     tools=tools,
                     tool_choice=tool_choice,
                 )
-                logger.warning(f"[ExecutionEngine] Fallback: keeping only latest user message ({new_tokens} tokens)")
-                return [latest_user_msg], new_tokens, True
-            
+
+            if fallback_messages and new_tokens < tokens:
+                from core.cache.runtime_cache import set_cached_message_history
+                await set_cached_message_history(self._state.thread_id, fallback_messages)
+                logger.warning(
+                    f"[ExecutionEngine] Fallback: keeping truncated history "
+                    f"({len(fallback_messages)} messages, {new_tokens} tokens)"
+                )
+                return fallback_messages, new_tokens, True
+
+            logger.warning("[ExecutionEngine] Fallback made no progress; proceeding uncompressed")
             return messages, tokens, False
 
     @staticmethod
