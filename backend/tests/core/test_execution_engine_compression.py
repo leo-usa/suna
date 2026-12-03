@@ -61,6 +61,22 @@ def make_tool(content, tool_call_id=None, **kw):
 def make_tool_call(name="some_tool"):
     return {"id": f"call_{uuid.uuid4().hex[:12]}", "type": "function", "function": {"name": name, "arguments": "{}"}}
 
+
+@pytest.mark.parametrize(
+    "context_window,expected",
+    [
+        (128_000, 89_600),      # small windows: 70% rule, cap not reached
+        (200_000, 140_000),
+        (262_144, 183_500),
+        (500_000, 350_000),
+        (1_000_000, 400_000),   # 1M+ windows: Claude Code-style 400k cap
+        (1_050_000, 400_000),
+        (2_000_000, 400_000),
+    ],
+)
+def test_safety_threshold_caps_large_windows_at_400k(context_window, expected):
+    assert ExecutionEngine.get_safety_threshold(context_window) == expected
+
 def big_content(n):
     base = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. "
     return (base * ((n // len(base)) + 1))[:n]

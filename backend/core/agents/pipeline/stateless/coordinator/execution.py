@@ -21,6 +21,10 @@ class ExecutionEngine:
     TEST_THRESHOLD_OVERRIDE = None
 
     SAFETY_RATIO = 0.70
+    # Claude Code-style cap for large windows: on 1M+ models, compact at 400k
+    # active tokens instead of 70% of the window (700k+). Windows below ~571k
+    # are unaffected — 70% of the window is already under the cap there.
+    COMPACT_TOKEN_CAP = 400_000
 
     def __init__(self, state, response_processor):
         self._state = state
@@ -49,7 +53,7 @@ class ExecutionEngine:
 
     @classmethod
     def get_safety_threshold(cls, context_window: int) -> int:
-        return int(context_window * cls.SAFETY_RATIO)
+        return min(int(context_window * cls.SAFETY_RATIO), cls.COMPACT_TOKEN_CAP)
 
     @staticmethod
     def _is_context_window_error(response: Dict[str, Any]) -> bool:
