@@ -536,6 +536,45 @@ class TestActualUsageFloorTriggersCompression:
         assert result_msgs[0].get("_is_summary_inline") is True
 
 
+class TestSeedLastActualPromptTokens:
+    @pytest.mark.asyncio
+    async def test_seed_reads_latest_llm_response_end_usage(self):
+        engine = ExecutionEngine(MagicMock(), MagicMock())
+        engine._state.thread_id = "test-thread"
+        engine._state.last_actual_prompt_tokens = 0
+        engine._state._last_actual_seeded = False
+
+        resp = MagicMock()
+        resp.data = [{"content": {"usage": {"prompt_tokens": 466_147}}}]
+        builder = MagicMock()
+        builder.select.return_value = builder
+        builder.eq.return_value = builder
+        builder.order.return_value = builder
+        builder.limit.return_value = builder
+        builder.execute = AsyncMock(return_value=resp)
+        fake_client = MagicMock()
+        fake_client.table.return_value = builder
+
+        class FakeDBConnection:
+            @property
+            def client(self):
+                async def _get():
+                    return fake_client
+
+                return _get()
+
+        with patch(
+            "core.services.supabase.DBConnection", return_value=FakeDBConnection()
+        ):
+            seeded = await engine._resolve_last_actual_prompt_tokens()
+
+        assert seeded == 466_147
+        assert engine._state.last_actual_prompt_tokens == 466_147
+        # Second call uses the cached value without hitting the DB again.
+        assert await engine._resolve_last_actual_prompt_tokens() == 466_147
+        assert builder.execute.await_count == 1
+
+
 class TestEstimateCountsImages:
     @pytest.mark.asyncio
     async def test_image_blocks_add_token_estimate(self):

@@ -136,7 +136,7 @@ class ExecutionEngine:
             from core.services.supabase import DBConnection
 
             client = await DBConnection().client
-            resp = (
+            resp = await (
                 client.table("messages")
                 .select("content")
                 .eq("thread_id", state.thread_id)
@@ -158,7 +158,7 @@ class ExecutionEngine:
                         pass
                     return prompt_tokens
         except Exception as e:
-            logger.debug(f"[ExecutionEngine] Could not seed last actual prompt tokens: {e}")
+            logger.warning(f"[ExecutionEngine] Could not seed last actual prompt tokens: {e}")
         return 0
 
     async def _check_and_compress_if_needed(
