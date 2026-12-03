@@ -739,3 +739,26 @@ class TestCompactionSummaryPersistence:
 
         assert did_compress is True
         insert_mock.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_summary_text_with_lone_surrogates_is_sanitized(self):
+        """Regression: summary text built from truncated excerpts can contain
+        lone surrogates, which are invalid UTF-8 and made the DB insert fail
+        (silently dropping the summary). The text must be sanitized before
+        it is used in context or persisted."""
+        engine = self._make_engine()
+        insert_mock = AsyncMock(return_value={"message_id": "summary-msg-id-123"})
+
+        bad_text = "Summary with a split pair: " + chr(0xD83D) + "x"
+        with patch(
+            "core.agents.pipeline.stateless.coordinator.execution.format_archive_summary",
+            return_value=bad_text,
+        ):
+            result_msgs, _, did_compress = await self._run_compaction(engine, insert_mock)
+
+        assert did_compress is True
+        insert_mock.assert_awaited_once()
+        persisted_content = insert_mock.await_args.kwargs["content"]["content"]
+        assert chr(0xD83D) not in persisted_content
+        persisted_content.encode("utf-8")  # must be valid UTF-8 now
+        assert chr(0xD83D) not in result_msgs[0]["content"]

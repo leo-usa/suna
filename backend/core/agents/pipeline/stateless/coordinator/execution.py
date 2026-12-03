@@ -311,9 +311,16 @@ class ExecutionEngine:
                 working_memory=working_memory
             )
 
+            # The summary text is built from truncated message excerpts, which
+            # can split surrogate pairs. Lone surrogates are not valid UTF-8
+            # and make the DB insert fail, silently dropping the summary.
+            summary_text = format_archive_summary(result).encode(
+                "utf-8", "replace"
+            ).decode("utf-8")
+
             summary_msg = {
                 "role": "user",
-                "content": format_archive_summary(result),
+                "content": summary_text,
                 "_is_summary_inline": True,
                 "_archive_batch": result.batch_number,
                 "_db_type": "summary",
