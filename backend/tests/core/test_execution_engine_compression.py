@@ -480,6 +480,30 @@ class TestTokenCountingIncludesTools:
         )
 
 
+class TestEstimateCountsImages:
+    @pytest.mark.asyncio
+    async def test_image_blocks_add_token_estimate(self):
+        from core.services.llm import IMAGE_TOKEN_ESTIMATE, estimate_llm_request_tokens
+
+        text_only = [{"role": "user", "content": "describe this"}]
+        with_image = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "describe this"},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/b.png"}},
+                ],
+            }
+        ]
+
+        base = await estimate_llm_request_tokens(text_only, "dobby/claude-sonnet-5.5")
+        with_images = await estimate_llm_request_tokens(with_image, "dobby/claude-sonnet-5.5")
+
+        # Each image adds the flat estimate on top of LiteLLM's ~85-token URL count.
+        assert with_images - base >= 2 * IMAGE_TOKEN_ESTIMATE
+
+
 @pytest.mark.skipif(not HAS_ARCHIVER, reason="ContextArchiver not available")
 class TestSnapshotArchiverDelta:
     @pytest.mark.asyncio

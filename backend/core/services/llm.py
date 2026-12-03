@@ -207,6 +207,27 @@ def _strip_internal_properties(messages: List[Dict[str, Any]]) -> List[Dict[str,
     return cleaned_messages
 
 
+# LiteLLM's token_counter charges ~85 tokens for an image block (it counts
+# the URL/metadata text), while vision models charge by pixel dimensions —
+# Claude/Bedrock use (width * height) / 750 after resizing to a 1568px long
+# edge, i.e. roughly 1.5-2k tokens for a typical screenshot or render. Use a
+# flat mid-range estimate so image-heavy threads don't undercount by ~90k
+# tokens and slip past the compaction threshold.
+IMAGE_TOKEN_ESTIMATE = 1_600
+
+_IMAGE_BLOCK_TYPES = {"image_url", "image", "input_image", "image_file"}
+
+
+def _count_image_blocks(value: Any) -> int:
+    if isinstance(value, dict):
+        if value.get("type") in _IMAGE_BLOCK_TYPES or "image_url" in value or set(value.keys()) == {"image"}:
+            return 1
+        return sum(_count_image_blocks(v) for v in value.values())
+    if isinstance(value, list):
+        return sum(_count_image_blocks(item) for item in value)
+    return 0
+
+
 async def estimate_llm_request_tokens(
     messages: List[Dict[str, Any]],
     model_name: str,
@@ -227,7 +248,8 @@ async def estimate_llm_request_tokens(
         count_kwargs["tools"] = tools
         count_kwargs["tool_choice"] = tool_choice
 
-    return await asyncio.to_thread(litellm.token_counter, **count_kwargs)
+    text_tokens = await asyncio.to_thread(litellm.token_counter, **count_kwargs)
+    return text_tokens + _count_image_blocks(cleaned_messages) * IMAGE_TOKEN_ESTIMATE
 
 
 def _is_bedrock_model(model_str: str) -> bool:
