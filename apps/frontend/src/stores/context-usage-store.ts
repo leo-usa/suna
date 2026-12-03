@@ -8,6 +8,7 @@ interface SummarizingData {
   status: 'started' | 'completed' | 'failed';
   tokens_before?: number;
   tokens_after?: number;
+  updatedAt?: number;
 }
 
 interface ContextUsageStore {
@@ -30,7 +31,10 @@ export const useContextUsageStore = create<ContextUsageStore>((set, get) => ({
   getUsage: (threadId) => get().usageByThread[threadId] || null,
   setSummarizing: (threadId, data) => {
     set((state) => ({
-      summarizingByThread: { ...state.summarizingByThread, [threadId]: data },
+      summarizingByThread: {
+        ...state.summarizingByThread,
+        [threadId]: { ...data, updatedAt: Date.now() },
+      },
     }));
   },
   isSummarizing: (threadId) => get().summarizingByThread[threadId]?.status === 'started',

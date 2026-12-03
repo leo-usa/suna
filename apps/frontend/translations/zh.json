@@ -754,6 +754,13 @@
     }
   },
   "thread": {
+    "compaction": {
+      "compacting": "正在压缩对话…",
+      "compactingHint": "正在总结较早的消息以释放上下文，可能需要一点时间。",
+      "compacted": "对话已压缩",
+      "compactedTokens": "{before} → {after} tokens",
+      "compactFailed": "上下文压缩未完成 — 继续处理中"
+    },
     "integrations": "集成",
     "connect": "连接",
     "seeAllIntegrations": "+ 查看所有集成",

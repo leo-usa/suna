@@ -754,6 +754,13 @@
     }
   },
   "thread": {
+    "compaction": {
+      "compacting": "Compacting conversation…",
+      "compactingHint": "Summarizing earlier messages to free up context. This may take a moment.",
+      "compacted": "Conversation compacted",
+      "compactedTokens": "{before} → {after} tokens",
+      "compactFailed": "Context compaction didn't finish — continuing"
+    },
     "integrations": "Integrations",
     "connect": "Connect",
     "seeAllIntegrations": "+ See all integrations",

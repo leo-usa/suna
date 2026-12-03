@@ -537,6 +537,13 @@
     }
   },
   "thread": {
+    "compaction": {
+      "compacting": "Compressione della conversazione…",
+      "compactingHint": "Riepilogo dei messaggi precedenti per liberare contesto. Potrebbe richiedere un momento.",
+      "compacted": "Conversazione compressa",
+      "compactedTokens": "{before} → {after} tokens",
+      "compactFailed": "Compressione del contesto non completata — si continua"
+    },
     "integrations": "Integrazioni",
     "connect": "Connetti",
     "seeAllIntegrations": "+ Vedi tutte le integrazioni",

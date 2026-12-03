@@ -33,6 +33,7 @@ import { isHiddenTool } from "@agentpress/shared/tools";
 import { ReasoningSection } from "./ReasoningSection";
 import { StreamingText } from "./StreamingText";
 import { MessageActions } from "./MessageActions";
+import { ContextCompactionNotice } from "./ContextCompactionNotice";
 
 const MASTER_TASK_UPDATE_MARKER = "[Dobby 任务更新]";
 
@@ -1810,6 +1811,8 @@ export const ThreadContent: React.FC<ThreadContentProps> = memo(
               renderMessageGroup(group, index),
             )}
           </div>
+
+          <ContextCompactionNotice threadId={threadId} />
 
           {showNewGroupLoader && (
             <div ref={latestMessageRef} className="density-message-tail w-full rounded mt-6">

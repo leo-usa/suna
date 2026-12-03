@@ -537,6 +537,13 @@
     }
   },
   "thread": {
+    "compaction": {
+      "compacting": "Unterhaltung wird komprimiert…",
+      "compactingHint": "Frühere Nachrichten werden zusammengefasst, um Kontext freizugeben. Das kann einen Moment dauern.",
+      "compacted": "Unterhaltung komprimiert",
+      "compactedTokens": "{before} → {after} Tokens",
+      "compactFailed": "Kontextkomprimierung nicht abgeschlossen — es geht weiter"
+    },
     "integrations": "Integrationen",
     "connect": "Verbinden",
     "seeAllIntegrations": "+ Alle Integrationen anzeigen",

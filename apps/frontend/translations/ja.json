@@ -537,6 +537,13 @@
     }
   },
   "thread": {
+    "compaction": {
+      "compacting": "会話を圧縮しています…",
+      "compactingHint": "コンテキストを解放するために以前のメッセージを要約しています。少し時間がかかる場合があります。",
+      "compacted": "会話を圧縮しました",
+      "compactedTokens": "{before} → {after} tokens",
+      "compactFailed": "コンテキストの圧縮が完了しませんでした — 続行します"
+    },
     "integrations": "統合",
     "connect": "接続",
     "seeAllIntegrations": "+ すべての統合を見る",
