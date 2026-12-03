@@ -320,12 +320,36 @@ class ExecutionEngine:
             }
 
             # Persist the summary message to database so subsequent runs can load it
-            self._state.add_message(summary_msg, metadata={
+            summary_metadata = {
                 "_is_summary_inline": True,
                 "_archive_batch": result.batch_number,
                 "archived_message_count": result.message_count,
                 "is_archived_summary": True,
-            })
+            }
+            summary_message_id = self._state.add_message(summary_msg, metadata=summary_metadata)
+
+            # The WAL/batch flush has been observed to drop this write in
+            # production (compaction succeeds in-run but no summary row lands,
+            # so the next run reloads the full pre-compaction history).
+            # Persist it directly as well — insert_message upserts on
+            # message_id, so this is a no-op if the flush also writes it.
+            try:
+                from core.threads import repo as threads_repo
+                await threads_repo.insert_message(
+                    thread_id=self._state.thread_id,
+                    message_type="summary",
+                    content=summary_msg,
+                    is_llm_message=True,
+                    metadata=summary_metadata,
+                    agent_id=getattr(self._state, "agent_id", None),
+                    agent_version_id=getattr(self._state, "agent_version_id", None),
+                    message_id=summary_message_id,
+                )
+            except Exception as persist_err:
+                logger.warning(
+                    f"[ExecutionEngine] Failed to persist compaction summary "
+                    f"for thread {self._state.thread_id}: {persist_err}"
+                )
 
             # Mark working memory as already archived so the next compression skips them
             for m in working_memory:

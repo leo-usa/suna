@@ -195,6 +195,7 @@ class TestContextExceeds200k:
              patch("core.sandbox.resolver.resolve_sandbox", new_callable=AsyncMock, return_value=mock_sandbox_info), \
              patch("core.services.llm.make_llm_api_call", side_effect=mock_make_llm_call), \
              patch("core.cache.runtime_cache.set_cached_message_history", new_callable=AsyncMock), \
+             patch("core.threads.repo.insert_message", new_callable=AsyncMock), \
              patch("core.agents.pipeline.ux_streaming.stream_summarizing", new_callable=AsyncMock):
 
             result_msgs, _, did_compress = await engine._check_and_compress_if_needed(
@@ -527,6 +528,7 @@ class TestActualUsageFloorTriggersCompression:
              patch("core.sandbox.resolver.resolve_sandbox", new_callable=AsyncMock, return_value=mock_sandbox_info), \
              patch("core.services.llm.make_llm_api_call", side_effect=mock_make_llm_call), \
              patch("core.cache.runtime_cache.set_cached_message_history", new_callable=AsyncMock), \
+             patch("core.threads.repo.insert_message", new_callable=AsyncMock), \
              patch("core.agents.pipeline.ux_streaming.stream_summarizing", new_callable=AsyncMock):
             result_msgs, _, did_compress = await engine._check_and_compress_if_needed(
                 msgs, tokens=10, system_prompt=system
@@ -643,3 +645,97 @@ class TestSnapshotArchiverDelta:
         manifest = json.loads(files[manifest_path].decode("utf-8"))
         assert len(manifest["batches"]) == 1, "No new batch should be created for duplicate snapshot"
         assert manifest["total_archived"] == 2
+
+
+# ============================================================================
+# 8. Compaction summary must be persisted to the DB (durability)
+# ============================================================================
+
+@pytest.mark.skipif(not HAS_ARCHIVER, reason="ContextArchiver not available")
+class TestCompactionSummaryPersistence:
+    """Regression: compaction succeeded in-run but the summary row never
+    landed in the messages table, so the next run reloaded the full
+    pre-compaction history. The summary must be inserted directly (upsert
+    on message_id) in addition to the WAL pending write."""
+
+    def _make_engine(self):
+        engine = ExecutionEngine(MagicMock(), MagicMock())
+        engine._state.model_name = "test-model"
+        engine._state.thread_id = "test-thread"
+        engine._state.project_id = "test-project"
+        engine._state.account_id = "test-account"
+        engine._state.stream_key = "test-stream"
+        engine._state.last_actual_prompt_tokens = 150_000
+        engine._state._last_actual_seeded = True
+        engine._state.add_message = MagicMock(return_value="summary-msg-id-123")
+        return engine
+
+    def _msgs(self):
+        tc = make_tool_call("search")
+        return [
+            make_user("Build me a website"),
+            make_assistant("Sure, let me search.", [tc]),
+            make_tool("search results", tc["id"]),
+            make_assistant("Here's what I found."),
+            make_user("Now add a contact form"),
+            make_assistant("Done."),
+            make_user("And a blog section"),
+            make_assistant("All set!"),
+        ]
+
+    async def _run_compaction(self, engine, insert_mock):
+        sandbox, _files = _mock_sandbox()
+        mock_sandbox_info = MagicMock()
+        mock_sandbox_info.sandbox = sandbox
+        mock_llm_response = _mock_llm_summary_response()
+
+        async def mock_make_llm_call(**kwargs):
+            return mock_llm_response
+
+        async def mock_get_db_client():
+            return MagicMock()
+
+        mock_db_conn = MagicMock()
+        mock_db_conn.client = mock_get_db_client()
+
+        with patch("core.ai_models.model_manager.get_context_window", return_value=200_000), \
+             patch("core.services.supabase.DBConnection", return_value=mock_db_conn), \
+             patch("core.sandbox.resolver.resolve_sandbox", new_callable=AsyncMock, return_value=mock_sandbox_info), \
+             patch("core.services.llm.make_llm_api_call", side_effect=mock_make_llm_call), \
+             patch("core.cache.runtime_cache.set_cached_message_history", new_callable=AsyncMock), \
+             patch("core.agents.pipeline.ux_streaming.stream_summarizing", new_callable=AsyncMock), \
+             patch("core.threads.repo.insert_message", insert_mock):
+            return await engine._check_and_compress_if_needed(
+                self._msgs(), tokens=10,
+                system_prompt={"role": "system", "content": "You are helpful."},
+            )
+
+    @pytest.mark.asyncio
+    async def test_summary_persisted_directly_with_summary_type_and_metadata(self):
+        engine = self._make_engine()
+        insert_mock = AsyncMock(return_value={"message_id": "summary-msg-id-123"})
+
+        result_msgs, _, did_compress = await self._run_compaction(engine, insert_mock)
+
+        assert did_compress is True
+        insert_mock.assert_awaited_once()
+        kwargs = insert_mock.await_args.kwargs
+        assert kwargs["thread_id"] == "test-thread"
+        assert kwargs["message_type"] == "summary"
+        assert kwargs["is_llm_message"] is True
+        # Same id as the WAL pending write so the flush upserts the same row.
+        assert kwargs["message_id"] == "summary-msg-id-123"
+        assert kwargs["metadata"]["_is_summary_inline"] is True
+        assert kwargs["metadata"]["is_archived_summary"] is True
+        assert kwargs["content"]["_is_summary_inline"] is True
+        assert kwargs["content"] is result_msgs[0] or kwargs["content"]["content"] == result_msgs[0]["content"]
+
+    @pytest.mark.asyncio
+    async def test_summary_insert_failure_does_not_break_compaction(self):
+        engine = self._make_engine()
+        insert_mock = AsyncMock(side_effect=RuntimeError("db down"))
+
+        _result_msgs, _, did_compress = await self._run_compaction(engine, insert_mock)
+
+        assert did_compress is True
+        insert_mock.assert_awaited_once()
