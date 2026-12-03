@@ -17,6 +17,7 @@ interface ContextUsageStore {
   setUsage: (threadId: string, usage: any) => void;
   getUsage: (threadId: string) => ContextUsageData | null;
   setSummarizing: (threadId: string, data: SummarizingData) => void;
+  clearSummarizing: (threadId: string) => void;
   isSummarizing: (threadId: string) => boolean;
 }
 
@@ -36,6 +37,16 @@ export const useContextUsageStore = create<ContextUsageStore>((set, get) => ({
         [threadId]: { ...data, updatedAt: Date.now() },
       },
     }));
+  },
+  clearSummarizing: (threadId) => {
+    set((state) => {
+      // Only clear a stuck "started" — a received completed/failed notice
+      // should still get its few seconds of display.
+      if (state.summarizingByThread[threadId]?.status !== 'started') return state;
+      const next = { ...state.summarizingByThread };
+      delete next[threadId];
+      return { summarizingByThread: next };
+    });
   },
   isSummarizing: (threadId) => get().summarizingByThread[threadId]?.status === 'started',
 }));

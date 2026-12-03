@@ -6,6 +6,9 @@ import { useTranslations } from "next-intl";
 import { useContextUsageStore } from "@/stores/context-usage-store";
 
 const COMPLETED_VISIBLE_MS = 8000;
+// Backend compaction is time-boxed (30s summary timeout plus file writes);
+// a "started" notice older than this is stale state, not a running compaction.
+const STARTED_VISIBLE_MS = 10 * 60 * 1000;
 
 function formatTokens(tokens?: number): string | null {
   if (!tokens) return null;
@@ -44,8 +47,10 @@ export function ContextCompactionNotice({ threadId }: { threadId?: string }) {
 
   if (!data || !status) return null;
 
-  if (status !== "started") {
-    if (!updatedAt || now - updatedAt > COMPLETED_VISIBLE_MS) return null;
+  if (status === "started") {
+    if (!updatedAt || now - updatedAt > STARTED_VISIBLE_MS) return null;
+  } else if (!updatedAt || now - updatedAt > COMPLETED_VISIBLE_MS) {
+    return null;
   }
 
   const elapsedSeconds =

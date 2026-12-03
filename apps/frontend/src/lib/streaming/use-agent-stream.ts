@@ -264,6 +264,15 @@ export function useAgentStream(
 
     setStatus(finalStatus);
     callbacksRef.current.onStatusChange?.(finalStatus);
+
+    // Compaction happens inside a run, so it cannot still be running once
+    // the run ends. If the "completed" event was missed (reconnect, thread
+    // switch), clear the stuck "started" state so the UI doesn't spin forever.
+    import('@/stores/context-usage-store')
+      .then(({ useContextUsageStore }) => {
+        useContextUsageStore.getState().clearSummarizing(threadIdRef.current);
+      })
+      .catch(() => {});
     
     if (isTerminalStatus(finalStatus)) {
       callbacksRef.current.onClose?.(finalStatus);
