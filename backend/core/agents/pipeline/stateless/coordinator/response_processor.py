@@ -236,6 +236,9 @@ class ResponseProcessor:
 
         if finish_processed:
             response_data = await self._extract_usage_data(final_llm_response, llm_response_id)
+            actual_prompt_tokens = (response_data.get("usage") or {}).get("prompt_tokens")
+            if isinstance(actual_prompt_tokens, int) and actual_prompt_tokens > 0:
+                self._state.last_actual_prompt_tokens = actual_prompt_tokens
             self._state.add_llm_response_end(llm_response_id, thread_run_id, response_data)
             yield self._message_builder.build_llm_response_end()
         

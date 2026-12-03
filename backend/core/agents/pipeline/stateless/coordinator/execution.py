@@ -1,4 +1,5 @@
 import asyncio
+import json
 from typing import Dict, Any, AsyncGenerator, List, Tuple, Optional
 
 from core.utils.config import config
@@ -113,6 +114,53 @@ class ExecutionEngine:
 
         return prepared
 
+    async def _resolve_last_actual_prompt_tokens(self) -> int:
+        """Actual prompt_tokens from the latest LLM call, if known.
+
+        Seeded once per run from the thread's most recent llm_response_end
+        record, then kept live by ResponseProcessor after every step. The
+        local estimator can undercount the real prompt, so this is used as a
+        floor for the compaction trigger.
+        """
+        state = self._state
+        current = getattr(state, "last_actual_prompt_tokens", 0)
+        if isinstance(current, int) and current > 0:
+            return current
+        if getattr(state, "_last_actual_seeded", False):
+            return 0
+        try:
+            state._last_actual_seeded = True
+        except Exception:
+            pass
+        try:
+            from core.services.supabase import DBConnection
+
+            client = await DBConnection().client
+            resp = (
+                client.table("messages")
+                .select("content")
+                .eq("thread_id", state.thread_id)
+                .eq("type", "llm_response_end")
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            rows = resp.data or []
+            if rows:
+                content = rows[0].get("content") or {}
+                if isinstance(content, str):
+                    content = json.loads(content)
+                prompt_tokens = (content.get("usage") or {}).get("prompt_tokens")
+                if isinstance(prompt_tokens, int) and prompt_tokens > 0:
+                    try:
+                        state.last_actual_prompt_tokens = prompt_tokens
+                    except Exception:
+                        pass
+                    return prompt_tokens
+        except Exception as e:
+            logger.debug(f"[ExecutionEngine] Could not seed last actual prompt tokens: {e}")
+        return 0
+
     async def _check_and_compress_if_needed(
         self,
         messages: List[Dict[str, Any]],
@@ -126,9 +174,18 @@ class ExecutionEngine:
         context_window = model_manager.get_context_window(self._state.model_name)
         safety_threshold = self.TEST_THRESHOLD_OVERRIDE or self.get_safety_threshold(context_window)
 
+        last_actual = await self._resolve_last_actual_prompt_tokens()
+        effective_tokens = max(tokens, last_actual)
+        if effective_tokens != tokens:
+            logger.debug(
+                f"[ExecutionEngine] Using actual prompt tokens as compaction floor: "
+                f"estimated={tokens}, actual={last_actual}"
+            )
+        tokens = effective_tokens
+
         if tokens < safety_threshold:
             return messages, tokens, False
-        
+
         logger.info(f"⚠️ [ExecutionEngine] Over threshold ({tokens} >= {safety_threshold}), summarizing...")
         
         await stream_summarizing(

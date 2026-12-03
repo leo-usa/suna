@@ -480,6 +480,62 @@ class TestTokenCountingIncludesTools:
         )
 
 
+@pytest.mark.skipif(not HAS_ARCHIVER, reason="ContextArchiver not available")
+class TestActualUsageFloorTriggersCompression:
+    @pytest.mark.asyncio
+    async def test_actual_prompt_tokens_trigger_when_estimate_is_low(self):
+        """Estimator says 10 tokens, but the provider reported 150k actual —
+        compaction must fire anyway (threshold for a 200k window is 140k)."""
+        engine = ExecutionEngine(MagicMock(), MagicMock())
+        engine._state.model_name = "test-model"
+        engine._state.thread_id = "test-thread"
+        engine._state.project_id = "test-project"
+        engine._state.account_id = "test-account"
+        engine._state.stream_key = "test-stream"
+        engine._state.last_actual_prompt_tokens = 150_000
+        engine._state._last_actual_seeded = True
+
+        tc = make_tool_call("search")
+        msgs = [
+            make_user("Build me a website"),
+            make_assistant("Sure, let me search.", [tc]),
+            make_tool("search results", tc["id"]),
+            make_assistant("Here's what I found."),
+            make_user("Now add a contact form"),
+            make_assistant("Done."),
+            make_user("And a blog section"),
+            make_assistant("All set!"),
+        ]
+        system = {"role": "system", "content": "You are helpful."}
+
+        sandbox, files = _mock_sandbox()
+        mock_sandbox_info = MagicMock()
+        mock_sandbox_info.sandbox = sandbox
+        mock_llm_response = _mock_llm_summary_response()
+
+        async def mock_make_llm_call(**kwargs):
+            return mock_llm_response
+
+        async def mock_get_db_client():
+            return MagicMock()
+
+        mock_db_conn = MagicMock()
+        mock_db_conn.client = mock_get_db_client()
+
+        with patch("core.ai_models.model_manager.get_context_window", return_value=200_000), \
+             patch("core.services.supabase.DBConnection", return_value=mock_db_conn), \
+             patch("core.sandbox.resolver.resolve_sandbox", new_callable=AsyncMock, return_value=mock_sandbox_info), \
+             patch("core.services.llm.make_llm_api_call", side_effect=mock_make_llm_call), \
+             patch("core.cache.runtime_cache.set_cached_message_history", new_callable=AsyncMock), \
+             patch("core.agents.pipeline.ux_streaming.stream_summarizing", new_callable=AsyncMock):
+            result_msgs, _, did_compress = await engine._check_and_compress_if_needed(
+                msgs, tokens=10, system_prompt=system
+            )
+
+        assert did_compress is True
+        assert result_msgs[0].get("_is_summary_inline") is True
+
+
 class TestEstimateCountsImages:
     @pytest.mark.asyncio
     async def test_image_blocks_add_token_estimate(self):

@@ -162,6 +162,12 @@ class RunState:
         self.system_prompt: Optional[Dict[str, Any]] = None
         self.tool_schemas: Optional[List[Dict[str, Any]]] = None
 
+        # Actual prompt_tokens reported by the provider for the most recent
+        # LLM call. The local token estimator can undercount (tokenizer and
+        # runtime-message differences), so compaction also triggers off this.
+        self.last_actual_prompt_tokens: int = 0
+        self._last_actual_seeded: bool = False
+
         self._messages: Deque[Dict[str, Any]] = deque()
         self._tool_results: OrderedDict[str, ToolResult] = OrderedDict()
         self._pending_tool_calls: List[Dict[str, Any]] = []
