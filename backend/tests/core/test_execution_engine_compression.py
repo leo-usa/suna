@@ -815,3 +815,109 @@ class TestCompactionSummaryPersistence:
         assert chr(0xD83D) not in persisted_content
         persisted_content.encode("utf-8")  # must be valid UTF-8 now
         assert chr(0xD83D) not in result_msgs[0]["content"]
+
+
+class TestArchiveRunnerResilience:
+    """Regression (Dec 3 prod incident): archiving ~700 messages fired ~700
+    unbounded sandbox uploads. Every upload is a local-runner RPC whose
+    Redis presence check draws from the shared connection pool, so the
+    pool exhausted ('Too many connections'), every upload failed, the
+    runner looked offline, and compaction failed on both attempts.
+    Uploads must be concurrency-bounded and best-effort, the summary must
+    survive file-write failures, and RPCs must not consult Redis when the
+    runner socket is held by this instance."""
+
+    @pytest.mark.asyncio
+    async def test_write_message_files_tolerates_upload_failures(self):
+        archiver = ContextArchiver("p", "a", "t")
+        sandbox = MagicMock()
+        sandbox.fs.create_folder = AsyncMock()
+        sandbox.fs.upload_file = AsyncMock(side_effect=RuntimeError("Too many connections"))
+
+        msgs = [
+            make_user("hello"),
+            make_tool("tool output", tool_call_id="tc-1"),
+        ]
+        mapping = await archiver._write_message_files(sandbox, msgs, 1, 0)
+
+        assert mapping["tc-1"] == "MSG-002_tool.md"
+        assert sandbox.fs.upload_file.await_count == 3  # 2 messages + index.md
+
+    @pytest.mark.asyncio
+    async def test_write_message_files_bounds_upload_concurrency(self):
+        import asyncio
+
+        archiver = ContextArchiver("p", "a", "t")
+        sandbox = MagicMock()
+        sandbox.fs.create_folder = AsyncMock()
+
+        in_flight = 0
+        max_in_flight = 0
+
+        async def upload(content, path):
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            await asyncio.sleep(0.01)
+            in_flight -= 1
+
+        sandbox.fs.upload_file = upload
+        msgs = [make_user(f"message {i}") for i in range(60)]
+        await archiver._write_message_files(sandbox, msgs, 1, 0)
+
+        assert max_in_flight <= 16
+
+    @pytest.mark.asyncio
+    async def test_archive_messages_survives_write_and_manifest_failures(self):
+        archiver = ContextArchiver("p", "a", "t")
+        sandbox = MagicMock()
+        sandbox.fs.create_folder = AsyncMock()
+        sandbox.fs.download_file = AsyncMock(side_effect=RuntimeError("offline"))
+        sandbox.fs.upload_file = AsyncMock(side_effect=RuntimeError("offline"))
+
+        sandbox_info = MagicMock()
+        sandbox_info.sandbox = sandbox
+
+        msgs = [
+            {**make_user("hello"), "message_id": "m1"},
+            {**make_assistant("hi there"), "message_id": "m2"},
+        ]
+        with patch("core.sandbox.resolver.resolve_sandbox", new_callable=AsyncMock, return_value=sandbox_info), \
+             patch.object(archiver, "_ensure_directories", new_callable=AsyncMock), \
+             patch.object(archiver, "_write_message_files", new_callable=AsyncMock, side_effect=RuntimeError("runner offline")), \
+             patch.object(archiver, "_generate_summary", new_callable=AsyncMock, return_value={"summary": "SUMMARY-TEXT", "topics": [], "facts": {}}), \
+             patch.object(archiver, "_update_manifest", new_callable=AsyncMock, side_effect=RuntimeError("offline")), \
+             patch.object(archiver, "_format_summary_file", return_value="SUMMARY FILE"), \
+             patch.object(archiver, "_build_retrieval_hints", return_value=[]):
+            result = await archiver.archive_messages(msgs)
+
+        assert result.summary == "SUMMARY-TEXT"
+        assert result.message_count == 2
+
+    @pytest.mark.asyncio
+    async def test_rpc_skips_redis_online_check_when_socket_held_locally(self):
+        import asyncio
+
+        from core.local_runner import registry
+
+        async def fake_send(message):
+            async def reply():
+                await registry.complete_rpc(
+                    "dev-test", {"id": message["id"], "result": {"ok": True}}
+                )
+
+            asyncio.get_running_loop().create_task(reply())
+
+        conn = registry.RunnerConnection("dev-test", fake_send, preview_port=0)
+        registry._connections["dev-test"] = conn
+        try:
+            with patch.object(
+                registry,
+                "is_online",
+                new=AsyncMock(side_effect=AssertionError("Redis check must be skipped")),
+            ):
+                result = await registry.rpc("dev-test", "fs_upload_file", {"path": "/x"})
+        finally:
+            registry._connections.pop("dev-test", None)
+
+        assert result == {"ok": True}

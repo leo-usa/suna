@@ -179,7 +179,14 @@ async def publish_pty_data(session_id: str, data: str) -> None:
 
 
 async def rpc(device_id: str, method: str, params: Optional[dict] = None, timeout: float = RPC_TIMEOUT_SECONDS) -> Any:
-    if not await is_online(device_id):
+    conn = _connections.get(device_id)
+    # A live websocket connection held by THIS instance is ground truth for
+    # presence — skip the Redis online check in that case. The check costs a
+    # pool connection per RPC, and bulk callers (e.g. the context archiver
+    # uploading hundreds of message files at once) can exhaust the shared
+    # Redis connection pool, making every check fail and falsely reporting
+    # the runner offline.
+    if conn is None and not await is_online(device_id):
         raise LocalRunnerOffline(f"Local runner {device_id} is offline")
 
     request_id = str(uuid.uuid4())
@@ -189,8 +196,6 @@ async def rpc(device_id: str, method: str, params: Optional[dict] = None, timeou
         "method": method,
         "params": params or {},
     }
-
-    conn = _connections.get(device_id)
     if conn:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         conn.pending[request_id] = future

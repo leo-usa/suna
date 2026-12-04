@@ -9,6 +9,11 @@ from core.utils.logger import logger
 
 # Max chars to keep in individual MSG files for tool outputs
 _TOOL_OUTPUT_MAX_CHARS = 20_000
+# Max concurrent sandbox uploads while writing archive message files. Every
+# upload is a sandbox RPC, and archiving hundreds of messages at once can
+# otherwise exhaust the shared Redis connection pool behind the local-runner
+# routing, making every call fail and the runner look offline.
+_ARCHIVE_UPLOAD_CONCURRENCY = 16
 # Regex to extract URLs
 _URL_RE = re.compile(r'https?://[^\s"\'>}\]\\]+', re.IGNORECASE)
 
@@ -179,7 +184,20 @@ class ContextArchiver:
         # Include working memory in the summary so it covers the full conversation state
         file_write_task = self._write_message_files(sandbox, all_messages, batch_number, total_before)
         summary_task = self._generate_summary(all_messages, batch_number, model, previous_summary)
-        tool_results_written, summary_data = await asyncio.gather(file_write_task, summary_task)
+        tool_results_written, summary_data = await asyncio.gather(
+            file_write_task, summary_task, return_exceptions=True
+        )
+        if isinstance(summary_data, Exception):
+            raise summary_data
+        if isinstance(tool_results_written, Exception):
+            # File writes are best-effort: the LLM summary is the durable
+            # compaction artifact, so a sandbox write failure (e.g. the
+            # local runner being unreachable) must not discard it.
+            logger.warning(
+                f"[ContextArchiver] Message file writes failed for batch {batch_number}; "
+                f"continuing with summary only: {tool_results_written}"
+            )
+            tool_results_written = {}
 
         # Write summary file + update manifest in parallel
         summary_path = f"{self.WORKSPACE_PATH}/{self.BASE_DIR}/summaries/batch_{batch_number:03d}.md"
@@ -188,7 +206,10 @@ class ContextArchiver:
         retrieval_hints = self._build_retrieval_hints(summary_data, batch_number, len(messages))
         tokens_archived = sum(len(str(m.get('content', ''))) // 4 for m in all_messages)
 
-        await asyncio.gather(
+        # Summary-file and manifest writes are best-effort too — the summary
+        # itself is persisted to the thread by the caller, so a sandbox
+        # failure here must not discard it.
+        write_results = await asyncio.gather(
             sandbox.fs.upload_file(summary_content.encode('utf-8'), summary_path),
             self._update_manifest(
                 sandbox=sandbox,
@@ -199,8 +220,15 @@ class ContextArchiver:
                 tool_results=list(tool_results_written.keys()),
                 topics=summary_data.get("topics", []),
                 key_facts=summary_data.get("facts", {})
-            )
+            ),
+            return_exceptions=True,
         )
+        for write_result in write_results:
+            if isinstance(write_result, Exception):
+                logger.warning(
+                    f"[ContextArchiver] Summary/manifest write failed for batch {batch_number} "
+                    f"(summary still returned): {write_result}"
+                )
 
         logger.info(f"[ContextArchiver] Wrote batch {batch_number}: {len(messages)} messages, {len(tool_results_written)} tool results")
 
@@ -408,6 +436,12 @@ class ContextArchiver:
             pass
 
         tool_results_written = {}
+        upload_semaphore = asyncio.Semaphore(_ARCHIVE_UPLOAD_CONCURRENCY)
+
+        async def _upload(data: bytes, path: str) -> None:
+            async with upload_semaphore:
+                await sandbox.fs.upload_file(data, path)
+
         upload_tasks = []
         # Collect URLs per tool for links.md
         all_links: List[dict] = []  # [{tool_name, msg_num, urls}]
@@ -429,7 +463,7 @@ class ContextArchiver:
                     + "Full URLs extracted to links.md in this batch directory.]\n"
                 )
 
-            upload_tasks.append(sandbox.fs.upload_file(msg_content.encode('utf-8'), filepath))
+            upload_tasks.append(_upload(msg_content.encode('utf-8'), filepath))
 
             # Extract URLs from tool outputs
             if role == 'tool':
@@ -467,7 +501,7 @@ class ContextArchiver:
                     links_lines.append(f"- {url}")
                 links_lines.append("")
 
-            upload_tasks.append(sandbox.fs.upload_file(
+            upload_tasks.append(_upload(
                 "\n".join(links_lines).encode('utf-8'),
                 f"{batch_dir}/links.md"
             ))
@@ -499,14 +533,22 @@ class ContextArchiver:
         index_lines.append("- links.md  (all URLs extracted from tool outputs)")
         index_lines.append("")
 
-        upload_tasks.append(sandbox.fs.upload_file(
+        upload_tasks.append(_upload(
             "\n".join(index_lines).encode('utf-8'),
             f"{batch_dir}/index.md"
         ))
 
-        # Upload all files in parallel
+        # Upload files with bounded concurrency. Individual failures are
+        # best-effort: the archive summary must survive them, so they are
+        # counted and logged here instead of aborting the batch.
         if upload_tasks:
-            await asyncio.gather(*upload_tasks)
+            upload_results = await asyncio.gather(*upload_tasks, return_exceptions=True)
+            failed_uploads = sum(1 for r in upload_results if isinstance(r, Exception))
+            if failed_uploads:
+                logger.warning(
+                    f"[ContextArchiver] {failed_uploads}/{len(upload_results)} file uploads "
+                    f"failed for batch {batch_number}"
+                )
 
         return tool_results_written
 
