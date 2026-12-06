@@ -328,10 +328,29 @@ class PricingPresets:
         cache_write_5m_cost_per_million_tokens=2.50,
     )
 
+    QWEN_4_MAX = ModelPricing(
+        input_cost_per_million_tokens=1.425,
+        output_cost_per_million_tokens=4.275,
+        cached_read_cost_per_million_tokens=0.07125,
+        cache_write_5m_cost_per_million_tokens=1.78125,
+    )
+
     MINIMAX_M2_7 = ModelPricing(
         input_cost_per_million_tokens=0.30,
         output_cost_per_million_tokens=1.20,
         cached_read_cost_per_million_tokens=0.05,
+    )
+
+    MINIMAX_M4 = ModelPricing(
+        input_cost_per_million_tokens=0.80,
+        output_cost_per_million_tokens=3.10,
+        cached_read_cost_per_million_tokens=0.05,
+    )
+
+    AMAZON_ERGO = ModelPricing(
+        input_cost_per_million_tokens=1.00,
+        output_cost_per_million_tokens=3.00,
+        cached_read_cost_per_million_tokens=0.03,
     )
 
     GPT_5_5 = ModelPricing(
@@ -1532,7 +1551,7 @@ class ModelFactory:
             name="Qwen3.8 Max",
             litellm_model_id="openrouter/qwen/qwen3.8-max",
             provider=ModelProvider.OPENROUTER,
-            aliases=["qwen3.8-max", "qwen/qwen3.8-max", "qwen3.8", "qwen"],
+            aliases=["qwen3.8-max", "qwen/qwen3.8-max", "qwen3.8"],
             context_window=1_000_000,
             capabilities=[
                 ModelCapability.CHAT,
@@ -1544,6 +1563,29 @@ class ModelFactory:
             pricing=PricingPresets.QWEN_3_8_MAX,
             tier_availability=["free", "paid"],
             priority=92,
+            recommended=False,
+            enabled=True,
+        )
+
+    @staticmethod
+    def create_qwen_4_max() -> Model:
+        return Model(
+            id="dobby/qwen4-max",
+            name="Qwen4 Max",
+            litellm_model_id="openrouter/qwen/qwen4-max",
+            provider=ModelProvider.OPENROUTER,
+            aliases=["qwen4-max", "qwen/qwen4-max", "qwen4", "qwen"],
+            context_window=1_000_000,
+            capabilities=[
+                ModelCapability.CHAT,
+                ModelCapability.FUNCTION_CALLING,
+                ModelCapability.VISION,
+                ModelCapability.THINKING,
+                ModelCapability.PROMPT_CACHING,
+            ],
+            pricing=PricingPresets.QWEN_4_MAX,
+            tier_availability=["free", "paid"],
+            priority=100,
             recommended=False,
             enabled=True,
         )
@@ -1569,6 +1611,58 @@ class ModelFactory:
             recommended=False,
             enabled=True,
             config=_create_minimax_model_config(),
+        )
+
+    @staticmethod
+    def create_minimax_m4() -> Model:
+        return Model(
+            id="dobby/minimax-m4",
+            name="MiniMax M4",
+            litellm_model_id="openrouter/minimax/minimax-m4",
+            provider=ModelProvider.OPENROUTER,
+            aliases=["minimax-m4", "minimax/minimax-m4", "minimax-m4-20261203"],
+            context_window=1_000_000,
+            capabilities=[
+                ModelCapability.CHAT,
+                ModelCapability.FUNCTION_CALLING,
+                ModelCapability.VISION,
+                ModelCapability.THINKING,
+                ModelCapability.PROMPT_CACHING,
+            ],
+            pricing=PricingPresets.MINIMAX_M4,
+            tier_availability=["free", "paid"],
+            priority=101,
+            recommended=False,
+            enabled=True,
+            config=_create_minimax_model_config(),
+        )
+
+    @staticmethod
+    def create_amazon_ergo() -> Model:
+        return Model(
+            id="dobby/amazon-ergo",
+            name="Amazon Ergo",
+            litellm_model_id="openrouter/amazon/ergo-1.0",
+            provider=ModelProvider.OPENROUTER,
+            aliases=[
+                "amazon-ergo",
+                "amazon/ergo-1.0",
+                "ergo-1.0",
+                "ergo",
+                "amazon-ergo-1.0",
+            ],
+            context_window=1_048_576,
+            capabilities=[
+                ModelCapability.CHAT,
+                ModelCapability.FUNCTION_CALLING,
+                ModelCapability.THINKING,
+                ModelCapability.PROMPT_CACHING,
+            ],
+            pricing=PricingPresets.AMAZON_ERGO,
+            tier_availability=["free", "paid"],
+            priority=100,
+            recommended=False,
+            enabled=True,
         )
 
     @staticmethod
@@ -1994,6 +2088,7 @@ class ModelRegistry:
         self.register(ModelFactory.create_kimi_k3())
         self.register(ModelFactory.create_minimax_m2())
         self.register(ModelFactory.create_minimax_m2_7())
+        self.register(ModelFactory.create_minimax_m4())
         self.register(ModelFactory.create_deepseek_v3())
         self.register(ModelFactory.create_deepseek_v4_flash())
         self.register(ModelFactory.create_deepseek_v4_pro())
@@ -2011,6 +2106,8 @@ class ModelRegistry:
         self.register(ModelFactory.create_gemma_4_31b())
         self.register(ModelFactory.create_glm_5_2())
         self.register(ModelFactory.create_qwen_3_8_max())
+        self.register(ModelFactory.create_qwen_4_max())
+        self.register(ModelFactory.create_amazon_ergo())
         self.register(ModelFactory.create_gpt_5_5())
         self.register(ModelFactory.create_gpt_5_5_pro())
         self.register(ModelFactory.create_gpt_5_6_luna())
@@ -2093,7 +2190,10 @@ class ModelRegistry:
         self._litellm_id_to_pricing["openrouter/x-ai/grok-4.6"] = PricingPresets.GROK_4_6
         self._litellm_id_to_pricing["openrouter/z-ai/glm-5.2"] = PricingPresets.GLM_5_2
         self._litellm_id_to_pricing["openrouter/qwen/qwen3.8-max"] = PricingPresets.QWEN_3_8_MAX
+        self._litellm_id_to_pricing["openrouter/qwen/qwen4-max"] = PricingPresets.QWEN_4_MAX
         self._litellm_id_to_pricing["openrouter/minimax/minimax-m2.7"] = PricingPresets.MINIMAX_M2_7
+        self._litellm_id_to_pricing["openrouter/minimax/minimax-m4"] = PricingPresets.MINIMAX_M4
+        self._litellm_id_to_pricing["openrouter/amazon/ergo-1.0"] = PricingPresets.AMAZON_ERGO
         self._litellm_id_to_pricing["openrouter/openai/gpt-5.5"] = PricingPresets.GPT_5_5
         self._litellm_id_to_pricing[BedrockConfig.build_geo_id("gpt_5_5")] = PricingPresets.GPT_5_5
         self._litellm_id_to_pricing["openrouter/openai/gpt-5.5-pro"] = PricingPresets.GPT_5_5_PRO
