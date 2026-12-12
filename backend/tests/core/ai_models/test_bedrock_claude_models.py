@@ -53,6 +53,7 @@ def test_claude_and_gpt_use_bedrock_geo_ids_when_enabled():
         astra = ModelFactory.create_gpt_6_astra()
         gpt62_sol = ModelFactory.create_gpt_6_2_sol()
         gpt62_astra = ModelFactory.create_gpt_6_2_astra()
+        gpt63_astra = ModelFactory.create_gpt_6_3_astra()
 
     assert haiku.provider == ModelProvider.BEDROCK
     assert haiku.litellm_model_id == BedrockConfig.get_haiku_geo_id()
@@ -85,6 +86,8 @@ def test_claude_and_gpt_use_bedrock_geo_ids_when_enabled():
     assert gpt62_sol.fallback_litellm_model_id == "openrouter/openai/gpt-6.2-sol"
     assert gpt62_astra.litellm_model_id == BedrockConfig.build_geo_id("gpt_6_2_astra")
     assert gpt62_astra.fallback_litellm_model_id == "openrouter/openai/gpt-6.2-astra"
+    assert gpt63_astra.litellm_model_id == BedrockConfig.build_geo_id("gpt_6_3_astra")
+    assert gpt63_astra.fallback_litellm_model_id == "openrouter/openai/gpt-6.3-astra"
     assert ModelCapability.PROMPT_CACHING not in gpt.capabilities
     assert gpt.fallback_litellm_model_id == "openrouter/openai/gpt-5.5"
 
@@ -181,12 +184,15 @@ def test_bedrock_geo_pricing_maps():
     assert registry.get_pricing_for_litellm_id(BedrockConfig.build_geo_id("gpt_6_astra")) is not None
     gpt62_sol = registry.get_pricing_for_litellm_id(BedrockConfig.build_geo_id("gpt_6_2_sol"))
     gpt62_astra = registry.get_pricing_for_litellm_id(BedrockConfig.build_geo_id("gpt_6_2_astra"))
+    gpt63_astra = registry.get_pricing_for_litellm_id(BedrockConfig.build_geo_id("gpt_6_3_astra"))
     assert gpt62_sol is not None and gpt62_sol.input_cost_per_million_tokens == 2.00
     assert gpt62_astra is not None and gpt62_astra.output_cost_per_million_tokens == 40.00
+    assert gpt63_astra is not None and gpt63_astra.output_cost_per_million_tokens == 40.00
     assert registry.get("dobby/gpt-6-luna") is not None
     assert registry.get("dobby/gpt-6-sol") is not None
     assert registry.get("dobby/gpt-6.2-sol") is not None
     assert registry.get("dobby/gpt-6.2-astra") is not None
+    assert registry.get("dobby/gpt-6.3-astra") is not None
 
 
 def test_should_fallback_from_bedrock_skips_non_retryable():

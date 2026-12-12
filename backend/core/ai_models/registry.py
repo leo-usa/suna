@@ -40,6 +40,7 @@ class BedrockConfig:
         "gpt_6_2_sol": "us.openai.gpt-6.2-sol",
         "gpt_6_astra": "us.openai.gpt-6-astra",
         "gpt_6_2_astra": "us.openai.gpt-6.2-astra",
+        "gpt_6_3_astra": "us.openai.gpt-6.3-astra",
     }
 
     @classmethod
@@ -420,6 +421,13 @@ class PricingPresets:
     )
 
     GPT_6_2_ASTRA = ModelPricing(
+        input_cost_per_million_tokens=8.00,
+        output_cost_per_million_tokens=40.00,
+        cached_read_cost_per_million_tokens=0.40,
+        cache_write_5m_cost_per_million_tokens=10.00,
+    )
+
+    GPT_6_3_ASTRA = ModelPricing(
         input_cost_per_million_tokens=8.00,
         output_cost_per_million_tokens=40.00,
         cached_read_cost_per_million_tokens=0.40,
@@ -2003,6 +2011,32 @@ class ModelFactory:
         )
 
     @staticmethod
+    def create_gpt_6_3_astra() -> Model:
+        litellm_id, provider, fallback = _claude_gpt_route(
+            "openrouter/openai/gpt-6.3-astra", "gpt_6_3_astra"
+        )
+        return Model(
+            id="dobby/gpt-6.3-astra",
+            name="GPT-6.3 Astra",
+            litellm_model_id=litellm_id,
+            provider=provider,
+            aliases=["gpt-6.3-astra", "openai/gpt-6.3-astra"],
+            context_window=1_050_000,
+            capabilities=[
+                ModelCapability.CHAT,
+                ModelCapability.FUNCTION_CALLING,
+                ModelCapability.VISION,
+                ModelCapability.PROMPT_CACHING,
+            ],
+            pricing=PricingPresets.GPT_6_3_ASTRA,
+            tier_availability=["paid"],
+            priority=125,
+            recommended=False,
+            enabled=True,
+            fallback_litellm_model_id=fallback,
+        )
+
+    @staticmethod
     def create_kimi_k2() -> Model:
         return Model(
             id="dobby/kimi-k2",
@@ -2122,6 +2156,7 @@ class ModelRegistry:
         self.register(ModelFactory.create_gpt_6_astra())
         self.register(ModelFactory.create_gpt_6_2_sol())
         self.register(ModelFactory.create_gpt_6_2_astra())
+        self.register(ModelFactory.create_gpt_6_3_astra())
 
         if config.ENV_MODE != EnvMode.PRODUCTION:
             self.register(ModelFactory.create_test_model())
@@ -2218,6 +2253,8 @@ class ModelRegistry:
         self._litellm_id_to_pricing[BedrockConfig.build_geo_id("gpt_6_2_sol")] = PricingPresets.GPT_6_2_SOL
         self._litellm_id_to_pricing["openrouter/openai/gpt-6.2-astra"] = PricingPresets.GPT_6_2_ASTRA
         self._litellm_id_to_pricing[BedrockConfig.build_geo_id("gpt_6_2_astra")] = PricingPresets.GPT_6_2_ASTRA
+        self._litellm_id_to_pricing["openrouter/openai/gpt-6.3-astra"] = PricingPresets.GPT_6_3_ASTRA
+        self._litellm_id_to_pricing[BedrockConfig.build_geo_id("gpt_6_3_astra")] = PricingPresets.GPT_6_3_ASTRA
     
     def register(self, model: Model) -> None:
         self._models[model.id] = model
