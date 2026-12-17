@@ -15,6 +15,7 @@ from ..services.trial_service import TrialService
 from ..services.commitment_service import CommitmentService
 from ..services.subscription_cancellation_service import SubscriptionCancellationService
 from ..services.subscription_upgrade_service import SubscriptionUpgradeService
+from ..client import StripeAPIWrapper
 
 class SubscriptionHandler:
     def __init__(self):
@@ -30,8 +31,21 @@ class SubscriptionHandler:
         handler = cls()
         return await handler._handle_subscription_created_or_updated(event, client)
     
+    async def _refresh_live_subscription(self, subscription):
+        subscription_id = subscription.get('id') if hasattr(subscription, 'get') else getattr(subscription, 'id', None)
+        if not subscription_id:
+            return subscription
+        try:
+            live = await StripeAPIWrapper.retrieve_subscription(subscription_id)
+            live_status = getattr(live, 'status', None) or (live.get('status') if hasattr(live, 'get') else None)
+            logger.info(f"[SUBSCRIPTION HANDLER] Live status for {subscription_id}: {live_status}")
+            return live
+        except Exception as e:
+            logger.warning(f"[SUBSCRIPTION HANDLER] Could not refresh {subscription_id}: {e}")
+            return subscription
+
     async def _handle_subscription_created_or_updated(self, event, client):
-        subscription = event.data.object
+        subscription = await self._refresh_live_subscription(event.data.object)
         subscription_info = self.subscription_service.extract_subscription_info(subscription)
         
         logger.info(f"[SUBSCRIPTION HANDLER] Event: {event.type}, Subscription: {subscription_info['subscription_id']}, Status: {subscription_info['status']}")
@@ -146,6 +160,15 @@ class SubscriptionHandler:
             return
         
         await self._sync_subscription_status(account_id, subscription)
+
+        previous_attributes = event.data.get('previous_attributes', {}) or {}
+        if previous_attributes.get('status') == 'incomplete' and subscription.status == 'active':
+            account_data = await self.subscription_service.repository.get_credit_account_basic(account_id)
+            current_tier = (account_data or {}).get('tier')
+            if current_tier in ['free', 'none']:
+                await self.upgrade_service.handle_incomplete_to_active_upgrade(
+                    account_id, subscription, current_tier
+                )
         
         await self._handle_unpaid_status(subscription, account_id)
         

@@ -17,10 +17,8 @@ class SubscriptionRepository:
         await billing_repo.update_credit_account(account_id, update_data)
     
     async def update_subscription_status_and_anchor(self, account_id: str, status: str, billing_anchor: str) -> None:
-        await billing_repo.update_credit_account(account_id, {
-            'stripe_subscription_status': status,
-            'billing_cycle_anchor': billing_anchor
-        })
+        from core.billing.external.stripe.subscription_status import persist_subscription_status
+        await persist_subscription_status(account_id, status, billing_anchor)
     
     async def get_scheduled_changes(self, account_id: str) -> Optional[Dict]:
         return await billing_repo.get_credit_account_scheduled_changes(account_id)

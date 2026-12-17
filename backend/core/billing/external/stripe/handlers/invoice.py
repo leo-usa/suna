@@ -14,6 +14,7 @@ from core.billing.credits.manager import credit_manager
 from core.billing.shared.cache_utils import invalidate_account_state_cache
 from core.billing import repo as billing_repo
 from ..client import StripeAPIWrapper
+from ..subscription_status import persist_subscription_status
 from ....subscriptions.handlers.billing_period import BillingPeriodHandler
 
 class InvoiceHandler:
@@ -188,6 +189,13 @@ class InvoiceHandler:
                 subscription = await StripeAPIWrapper.retrieve_subscription(subscription_id)
                 subscription_status = subscription.get('status')
                 is_still_trialing = subscription_status == 'trialing'
+                if subscription_status:
+                    billing_anchor = subscription.get('billing_cycle_anchor') or subscription.get('current_period_start')
+                    anchor_iso = (
+                        datetime.fromtimestamp(billing_anchor, tz=timezone.utc).isoformat()
+                        if billing_anchor else None
+                    )
+                    await persist_subscription_status(account_id, subscription_status, anchor_iso)
                 
                 logger.debug(f"[RENEWAL] subscription_status={subscription_status}, trial_status={trial_status}, billing_reason={billing_reason}")
                 

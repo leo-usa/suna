@@ -8,6 +8,8 @@ from ..repositories.subscription_repository import SubscriptionRepository
 from .commitment_service import CommitmentService
 from core.billing.shared.config import get_plan_type
 from core.billing.credits.manager import credit_manager
+from core.billing.external.stripe.subscription_status import persist_subscription_status
+from core.billing.external.stripe.client import StripeAPIWrapper
 
 class SubscriptionUpgradeService:
     def __init__(self):
@@ -28,6 +30,14 @@ class SubscriptionUpgradeService:
             raise ValueError(f"Unrecognized price_id: {price_id}")
         
         subscription_status = getattr(subscription, 'status', None) or subscription.get('status')
+        try:
+            live = await StripeAPIWrapper.retrieve_subscription(subscription['id'])
+            live_status = getattr(live, 'status', None) or live.get('status')
+            if live_status:
+                subscription_status = live_status
+                subscription = live
+        except Exception as e:
+            logger.warning(f"[UPGRADE] Could not refresh live subscription {subscription.get('id')}: {e}")
         
         billing_dates = self._calculate_billing_dates(subscription)
         plan_type = get_plan_type(price_id)
@@ -37,9 +47,9 @@ class SubscriptionUpgradeService:
             
             await self.subscription_repo.update_subscription_metadata(account_id, {
                 'stripe_subscription_id': subscription['id'],
-                'stripe_subscription_status': subscription_status or 'unknown',
                 'payment_status': 'pending'
             })
+            await persist_subscription_status(account_id, subscription_status or 'unknown')
             return
         
         logger.info(f"[UPGRADE] User {account_id} upgrading from {current_tier} to {tier_info.name}")
@@ -57,6 +67,9 @@ class SubscriptionUpgradeService:
                 'billing_cycle_anchor': billing_dates['billing_anchor_iso'],
                 'next_credit_grant': billing_dates['next_grant_date_iso']
             })
+            await persist_subscription_status(
+                account_id, 'active', billing_dates['billing_anchor_iso']
+            )
             return
         
         try:
@@ -84,6 +97,9 @@ class SubscriptionUpgradeService:
                 'next_credit_grant': billing_dates['next_grant_date_iso'],
                 'last_grant_date': billing_dates['billing_anchor_iso']
             })
+            await persist_subscription_status(
+                account_id, 'active', billing_dates['billing_anchor_iso']
+            )
         finally:
             await lock.release()
     
@@ -109,11 +125,15 @@ class SubscriptionUpgradeService:
         
         await self.subscription_repo.update_subscription_metadata(account_id, {
             'tier': tier_info.name,
+            'plan_type': get_plan_type(price_id),
             'stripe_subscription_id': subscription['id'],
             'billing_cycle_anchor': billing_dates['billing_anchor_iso'],
             'next_credit_grant': billing_dates['next_grant_date_iso'],
             'last_grant_date': billing_dates['billing_anchor_iso']
         })
+        await persist_subscription_status(
+            account_id, 'active', billing_dates['billing_anchor_iso']
+        )
     
     async def handle_cancelled_trial_resubscription(self, account_id: str, subscription: Dict) -> None:
         if subscription.status != 'active':

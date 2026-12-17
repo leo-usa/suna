@@ -95,7 +95,7 @@ async def get_credit_account_by_id(account_id: str) -> Optional[Dict[str, Any]]:
 
 async def get_credit_account_subscription_info(account_id: str) -> Optional[Dict[str, Any]]:
     sql = """
-    SELECT stripe_subscription_id, trial_status, tier
+    SELECT stripe_subscription_id, trial_status, tier, stripe_subscription_status
     FROM credit_accounts
     WHERE account_id = :account_id
     """
